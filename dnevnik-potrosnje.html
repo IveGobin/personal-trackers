@@ -540,14 +540,16 @@
 
 <script>
 /* Verzija aplikacije: povećaj kod svake izmjene (vidi CLAUDE.md). */
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 document.getElementById('appVersion').textContent = `Verzija ${APP_VERSION}`;
 
 /* ============ KATEGORIJE ============ */
 const EXP_CATS = [
   { id:'hrana',      icon:'🛒', label:'Hrana i namirnice',   short:'Hrana' },
-  { id:'restorani',  icon:'🍽️', label:'Restorani i kafići',  short:'Restorani' },
-  { id:'stanovanje', icon:'🏠', label:'Stanovanje i režije', short:'Stanovanje' },
+  { id:'restorani',  icon:'🍽️', label:'Restorani',           short:'Restorani' },
+  { id:'kava',       icon:'☕', label:'Kava i kafići',       short:'Kava' },
+  { id:'stanovanje', icon:'🏠', label:'Stanovanje',          short:'Stanovanje' },
+  { id:'rezije',     icon:'💡', label:'Režije',              short:'Režije' },
   { id:'prijevoz',   icon:'🚗', label:'Prijevoz i gorivo',   short:'Prijevoz' },
   { id:'pretplate',  icon:'📱', label:'Pretplate',           short:'Pretplate' },
   { id:'zdravlje',   icon:'💊', label:'Zdravlje i ljekarna', short:'Zdravlje' },
