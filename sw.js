@@ -1,5 +1,5 @@
 // Povećaj broj kod svake izmjene bilo koje datoteke s popisa (vidi CLAUDE.md).
-const CACHE = 'dnevnik-v8';
+const CACHE = 'dnevnik-v9';
 const ASSETS = [
   './dnevnik-prehrane-i-tezine.html',
   './manifest.json',
@@ -22,7 +22,7 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -33,16 +33,29 @@ self.addEventListener('activate', e => {
   );
 });
 
-// Cache first, then update in background; offline falls back to cache.
+// Koliko čekamo mrežu prije nego što stranicu prikažemo iz cachea.
+const NETWORK_TIMEOUT = 3000;
+
+// Stranice: prvo mreža (nova verzija se vidi odmah), a cache kad smo offline ili je veza spora.
+// Ostalo (Chart.js, fontovi, ikone): prvo cache, uz osvježavanje u pozadini.
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
-  e.respondWith(
-    caches.match(e.request, { ignoreSearch: true }).then(hit => {
-      const fresh = fetch(e.request).then(res => {
-        if (res.ok) caches.open(CACHE).then(c => c.put(e.request, res.clone()));
-        return res;
-      }).catch(() => hit);
-      return hit || fresh;
-    })
-  );
+  const isPage = e.request.mode === 'navigate';
+  const cached = caches.match(e.request, { ignoreSearch: true });
+  // 'no-cache': provjeri na serveru i kad HTTP cache još smatra kopiju svježom.
+  const network = isPage ? fetch(e.request, { cache: 'no-cache' }) : fetch(e.request);
+
+  // waitUntil: preglednik ne smije ugasiti worker prije nego što se nova kopija spremi.
+  e.waitUntil(network.then(res => {
+    if (!res.ok) return;
+    const copy = res.clone();
+    return caches.open(CACHE).then(c => c.put(e.request, copy));
+  }).catch(() => {}));
+
+  e.respondWith(cached.then(hit => {
+    if (!hit) return network;
+    if (!isPage) return hit;
+    const timeout = new Promise(resolve => setTimeout(resolve, NETWORK_TIMEOUT, hit));
+    return Promise.race([network.then(res => res.ok ? res : hit, () => hit), timeout]);
+  }));
 });
