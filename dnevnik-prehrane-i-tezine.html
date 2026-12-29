@@ -207,7 +207,7 @@
     background:var(--paper-inv);border:1px solid var(--line-strong);
     border-radius:8px;width:32px;height:32px;cursor:pointer;font-size:15px;
   }
-  .cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;}
+  .cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;}
   .cal-dow{font-family:'IBM Plex Mono',monospace;font-size:11px;text-align:center;color:var(--ink-soft);padding-bottom:4px;}
   .cal-day{
     position:relative;
@@ -404,6 +404,15 @@
     .export-actions .btn{flex:1 1 100%;text-align:center;}
     .toast-msg{bottom:calc(84px + env(safe-area-inset-bottom));max-width:calc(100% - 32px);text-align:center;}
   }
+  /* Obavijesti (backup, uvoz) i uređivanje unosa */
+  .notice{padding:14px;margin:0 0 18px;border:1px dashed var(--line-strong);border-radius:10px;background:var(--paper-inv);font-size:13.5px;line-height:1.45;}
+  .notice p{margin:0 0 10px;}
+  .notice .acts{display:flex;gap:8px;flex-wrap:wrap;}
+  [hidden]{display:none !important;}
+  fieldset.form-card.editing{border-color:var(--ink-soft);box-shadow:0 0 0 2px rgba(34,37,29,.12);}
+  .receipt .rline > span:first-child{min-width:0;overflow-wrap:anywhere;}
+  .receipt .rline > span:last-child{white-space:nowrap;}
+  @media (max-width:720px){ button.icon-btn{min-height:44px;} }
 </style>
 </head>
 <body>
@@ -427,6 +436,13 @@
 
     <!-- ===================== UNOS ===================== -->
     <section class="tabpanel active" id="tab-unos">
+      <div class="notice" id="backupReminder" hidden>
+        <p id="backupReminderText"></p>
+        <div class="acts">
+          <button class="btn" id="backupNow" type="button">Izvezi backup</button>
+          <button class="btn ghost" id="backupLater" type="button">Podsjeti za 7 dana</button>
+        </div>
+      </div>
       <h2 class="section-title">Današnji dan</h2>
       <p class="section-hint">Brzi pregled i unos za danas.</p>
 
@@ -471,7 +487,7 @@
             </div>
           </div>
           <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn" id="addMeal">Dodaj obrok</button>
+            <button class="btn" id="addMeal">Dodaj obrok</button> <button class="btn ghost" id="cancelMeal" type="button" hidden>Odustani</button>
             <button class="btn ghost" id="savePreset" type="button">☆ Spremi kao predložak</button>
           </div>
           <div id="presetList" class="preset-list"></div>
@@ -495,7 +511,7 @@
               <input type="date" id="actDate">
             </div>
           </div>
-          <div style="margin-top:12px;"><button class="btn toast-btn" id="addAct">Dodaj aktivnost</button></div>
+          <div style="margin-top:12px;"><button class="btn toast-btn" id="addAct">Dodaj aktivnost</button> <button class="btn ghost" id="cancelAct" type="button" hidden>Odustani</button></div>
 
           <div class="steps-block">
             <div class="field-row">
@@ -505,7 +521,7 @@
               </div>
             </div>
             <p class="steps-preview" id="stepsPreview">Kalorije se računaju iz koraka, visine i zadnje težine (umjeren hod). Koristi se gornji datum.</p>
-            <div style="margin-top:10px;"><button class="btn toast-btn" id="addSteps">Spremi korake</button></div>
+            <div style="margin-top:10px;"><button class="btn toast-btn" id="addSteps">Spremi korake</button> <button class="btn ghost" id="cancelSteps" type="button" hidden>Odustani</button></div>
           </div>
         </fieldset>
 
@@ -521,7 +537,7 @@
               <input type="date" id="weightDate">
             </div>
           </div>
-          <div style="margin-top:12px;"><button class="btn brick-btn" id="addWeight">Spremi težinu</button></div>
+          <div style="margin-top:12px;"><button class="btn brick-btn" id="addWeight">Spremi težinu</button> <button class="btn ghost" id="cancelWeight" type="button" hidden>Odustani</button></div>
         </fieldset>
       </div>
 
@@ -711,6 +727,23 @@
         </label>
       </div>
 
+      <p class="section-hint" id="backupInfo"></p>
+      <div class="notice" id="importChoice" hidden>
+        <p id="importText"></p>
+        <div class="acts">
+          <button class="btn" id="importMerge" type="button">Spoji</button>
+          <button class="btn brick-btn" id="importReplace" type="button">Zamijeni</button>
+          <button class="btn ghost" id="importCancel" type="button">Odustani</button>
+        </div>
+      </div>
+      <div class="notice" id="corruptBox" hidden>
+        <p>Pronađen je zapis koji se nije mogao pročitati. Njegova kopija je sačuvana na ovom uređaju.</p>
+        <div class="acts">
+          <button class="btn" id="corruptSave" type="button">Preuzmi kopiju</button>
+          <button class="btn ghost" id="corruptDrop" type="button">Ukloni kopiju</button>
+        </div>
+      </div>
+
       <div class="danger-zone">
         <h3>Opasna zona</h3>
         <p style="margin:0 0 10px;font-size:13.5px;color:var(--ink-soft);">Ovo trajno briše sve unose, aktivnosti, težine i postavke iz ovog preglednika.</p>
@@ -727,28 +760,81 @@
 
 <script>
 /* Verzija aplikacije: povećaj kod svake izmjene (vidi CLAUDE.md). */
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 document.getElementById('appVersion').textContent = `Verzija ${APP_VERSION}`;
 
 /* ============ DATA LAYER ============ */
 const LS_KEY = 'wt_diary_v1';
+const BACKUP_KEY = LS_KEY + '_backup';      // { at, snooze } u ms; odvojeno od podataka dnevnika
+const BAD_PREFIX = LS_KEY + '_osteceno_';   // kopije zapisa koji se nisu mogli pročitati
 
-function loadData(){
-  try{
-    const raw = localStorage.getItem(LS_KEY);
-    if(raw) return JSON.parse(raw);
-  }catch(e){ console.warn('Greška pri čitanju localStorage', e); }
+function emptyState(){
   return { meals:[], activities:[], weights:[], settings:{ goal:null, height:null, targetWeight:null, targetDate:null }, presets:[] };
 }
+function normalize(s){
+  if(!s || typeof s !== 'object') s = {};
+  ['meals','activities','weights'].forEach(k=>{
+    s[k] = (Array.isArray(s[k]) ? s[k] : []).filter(x=>x && typeof x.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x.date) && Number.isFinite(k === 'weights' ? x.kg : x.kcal));
+    s[k].forEach(x=>{ if(!x.id) x.id = uid(); });
+  });
+  if(!s.settings || typeof s.settings !== 'object') s.settings = { goal:null, height:null };
+  if(!Array.isArray(s.presets)) s.presets = [];
+  return s;
+}
+let lastRaw = null; // zadnji zapis koji je ova kartica pročitala ili spremila
+
+// Nečitljiv zapis sačuvaj pod drugim ključem, da ga prvi novi unos ne prepiše.
+function keepCorrupt(raw){
+  try{
+    if(corruptKeys().some(k=>localStorage.getItem(k) === raw)) return;
+    localStorage.setItem(BAD_PREFIX + Date.now(), raw);
+    alert('Spremljeni podaci su oštećeni i ne mogu se pročitati. Sačuvana je njihova kopija: možeš je preuzeti u tabu Izvoz.');
+  }catch(e){ console.warn('Kopija oštećenog zapisa nije spremljena', e); }
+}
+function corruptKeys(){ return Object.keys(localStorage).filter(k=>k.startsWith(BAD_PREFIX)); }
+function loadData(){
+  let raw = null;
+  try{
+    raw = localStorage.getItem(LS_KEY);
+    lastRaw = raw;
+    if(raw) return normalize(JSON.parse(raw));
+  }catch(e){
+    console.warn('Greška pri čitanju localStorage', e);
+    if(raw) keepCorrupt(raw);
+  }
+  return emptyState();
+}
 function saveData(){
-  localStorage.setItem(LS_KEY, JSON.stringify(state));
+  const raw = JSON.stringify(state);
+  try{
+    localStorage.setItem(LS_KEY, raw);
+    lastRaw = raw;
+  }catch(e){
+    alert('Spremanje nije uspjelo: preglednik nema mjesta ili ne dopušta pohranu. Odmah izvezi backup u tabu Izvoz.');
+  }
+  renderBackup();
+}
+function isBackup(p){ return !!p && ['meals','activities','weights'].every(k=>Array.isArray(p[k])); }
+function entryCount(s){ return s.meals.length + s.activities.length + s.weights.length; }
+// Koraci i težina postoje jednom po danu, pa se spajaju i po datumu.
+function mergeState(mine, theirs){
+  const id = x=>x.id;
+  return normalize({
+    ...mine,
+    meals: mergeLists(mine.meals, theirs.meals, id),
+    activities: mergeLists(mine.activities, theirs.activities, id, a=>a.steps ? 'koraci '+a.date : null),
+    weights: mergeLists(mine.weights, theirs.weights, id, w=>w.date),
+    presets: mergeLists(mine.presets, theirs.presets, id),
+    settings: mergeSettings(mine.settings, theirs.settings)
+  });
 }
 let state = loadData();
-if(!state.settings) state.settings = { goal:null, height:null };
-if(!state.presets) state.presets = [];
 
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
-function todayStr(){ return new Date().toISOString().slice(0,10); }
+// Lokalni datum (toISOString bi lokalnu ponoć vratio kao jučerašnji dan)
+function isoDate(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
+function todayStr(){ return isoDate(new Date()); }
+function addDays(iso, n){ const d = new Date(iso+'T00:00:00'); d.setDate(d.getDate()+n); return isoDate(d); }
 function fmtDateHr(iso){
   const d = new Date(iso+'T00:00:00');
   return d.toLocaleDateString('hr-HR', { day:'2-digit', month:'2-digit', year:'numeric' });
@@ -764,18 +850,15 @@ function showToast(msg){
 }
 
 /* ============ TABS ============ */
-document.querySelectorAll('nav.tabs button').forEach(btn=>{
-  btn.addEventListener('click', ()=>{
-    document.querySelectorAll('nav.tabs button').forEach(b=>b.classList.remove('active'));
-    document.querySelectorAll('section.tabpanel').forEach(s=>s.classList.remove('active'));
-    btn.classList.add('active');
-    document.getElementById('tab-'+btn.dataset.tab).classList.add('active');
-    if(btn.dataset.tab === 'grafovi') renderCharts();
-    if(btn.dataset.tab === 'kalendar') renderCalendar();
-    if(btn.dataset.tab === 'staklenka') renderJar();
-    if(btn.dataset.tab === 'kalkulator') prefillCalculator();
-  });
-});
+function showTab(name){
+  document.querySelectorAll('nav.tabs button').forEach(b=>b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('section.tabpanel').forEach(s=>s.classList.toggle('active', s.id === 'tab-'+name));
+  if(name === 'grafovi') renderCharts();
+  if(name === 'kalendar') renderCalendar();
+  if(name === 'staklenka') renderJar();
+  if(name === 'kalkulator') prefillCalculator();
+}
+document.querySelectorAll('nav.tabs button').forEach(btn=>btn.addEventListener('click', ()=>showTab(btn.dataset.tab)));
 
 /* ============ DEFAULT DATES ============ */
 document.getElementById('mealDate').value = todayStr();
@@ -783,11 +866,14 @@ document.getElementById('actDate').value = todayStr();
 document.getElementById('weightDate').value = todayStr();
 
 /* ============ SETTINGS ============ */
-document.getElementById('setGoal').value = state.settings.goal ?? '';
-document.getElementById('setHeight').value = state.settings.height ?? '';
-document.getElementById('setTargetWeight').value = state.settings.targetWeight ?? '';
-document.getElementById('setTargetDate').value = state.settings.targetDate ?? '';
-document.getElementById('setCreditExercise').checked = state.settings.creditExercise ?? true;
+function fillSettings(){
+  const s = state.settings;
+  document.getElementById('setGoal').value = s.goal ?? '';
+  document.getElementById('setHeight').value = s.height ?? '';
+  document.getElementById('setTargetWeight').value = s.targetWeight ?? '';
+  document.getElementById('setTargetDate').value = s.targetDate ?? '';
+  document.getElementById('setCreditExercise').checked = s.creditExercise ?? true;
+}
 document.getElementById('saveSettings').addEventListener('click', ()=>{
   const g = parseFloat(document.getElementById('setGoal').value);
   const h = parseFloat(document.getElementById('setHeight').value);
@@ -804,22 +890,75 @@ document.getElementById('saveSettings').addEventListener('click', ()=>{
   showToast('Postavke spremljene.');
 });
 
+/* ============ UREĐIVANJE POSTOJEĆEG UNOSA ============ */
+const DATE_FIELDS = ['mealDate', 'actDate', 'weightDate'];
+const FORMS = {
+  meal:   { save:'addMeal',   label:'Dodaj obrok',     cancel:'cancelMeal',   date:'mealDate',   clear:['mealKcal','mealNote','mealPreset'] },
+  act:    { save:'addAct',    label:'Dodaj aktivnost', cancel:'cancelAct',    date:'actDate',    clear:['actName','actKcal'] },
+  steps:  { save:'addSteps',  label:'Spremi korake',   cancel:'cancelSteps',  date:'actDate',    clear:['actSteps'] },
+  weight: { save:'addWeight', label:'Spremi težinu',   cancel:'cancelWeight', date:'weightDate', clear:['weightKg'] }
+};
+let editing = null; // { kind, id }
+function isEditing(){ return !!editing; }
+function listOf(kind){ return kind === 'meal' ? state.meals : kind === 'weight' ? state.weights : state.activities; }
+// Unos koji se upravo uređuje u toj formi (ili undefined ako se dodaje novi)
+function edited(kind){ return editing && editing.kind === kind ? listOf(kind).find(x=>x.id === editing.id) : undefined; }
+
+function markForm(kind, on){
+  const btn = document.getElementById(FORMS[kind].save);
+  btn.textContent = on ? 'Spremi izmjene' : FORMS[kind].label;
+  btn.closest('fieldset').classList.toggle('editing', on);
+  document.getElementById(FORMS[kind].cancel).hidden = !on;
+}
+function startEdit(kind, id){
+  const x = listOf(kind).find(e=>e.id === id);
+  if(!x) return;
+  endEdit();
+  if(kind === 'act' && x.steps) kind = 'steps';
+  const set = (el, v)=>{ document.getElementById(el).value = v; };
+  if(kind === 'meal'){ set('mealType', x.type); set('mealKcal', x.kcal); set('mealNote', x.note || ''); }
+  if(kind === 'act'){ set('actName', x.name); set('actKcal', x.kcal); }
+  if(kind === 'steps') set('actSteps', x.steps);
+  if(kind === 'weight') set('weightKg', x.kg);
+  set(FORMS[kind].date, x.date);
+  editing = { kind, id };
+  updateStepsPreview();
+  markForm(kind, true);
+  showTab('unos');
+  document.getElementById(FORMS[kind].save).closest('fieldset').scrollIntoView({ behavior:'smooth', block:'start' });
+}
+function endEdit(){
+  if(!editing) return;
+  const { kind } = editing;
+  editing = null;
+  clearForm(kind);
+  document.getElementById(FORMS[kind].date).value = todayStr();
+  markForm(kind, false);
+}
+function clearForm(kind){
+  FORMS[kind].clear.forEach(id=>{ document.getElementById(id).value = ''; });
+  if(kind === 'steps') updateStepsPreview();
+}
+// Zajednički kraj spremanja za sve četiri forme
+function afterSave(kind, msg){
+  const wasEdit = editing && editing.kind === kind;
+  if(wasEdit) endEdit(); else clearForm(kind);
+  saveData();
+  renderToday(); renderCalendar();
+  showToast(wasEdit ? 'Izmjene spremljene.' : msg);
+}
+Object.values(FORMS).forEach(f=>document.getElementById(f.cancel).addEventListener('click', endEdit));
+
 /* ============ ADD ENTRIES ============ */
 document.getElementById('addMeal').addEventListener('click', ()=>{
   const kcal = parseFloat(document.getElementById('mealKcal').value);
   const date = document.getElementById('mealDate').value || todayStr();
   if(!kcal || kcal <= 0){ showToast('Unesi valjanu vrijednost kalorija.'); return; }
-  state.meals.push({
-    id: uid(), date,
-    type: document.getElementById('mealType').value,
-    kcal, note: document.getElementById('mealNote').value.trim()
-  });
-  saveData();
-  document.getElementById('mealKcal').value = '';
-  document.getElementById('mealNote').value = '';
-  document.getElementById('mealPreset').value = '';
-  renderToday(); renderCalendar();
-  showToast('Obrok dodan.');
+  const data = { date, type: document.getElementById('mealType').value, kcal, note: document.getElementById('mealNote').value.trim() };
+  const cur = edited('meal');
+  if(cur) Object.assign(cur, data, { upd: Date.now() });
+  else state.meals.push({ id: uid(), ...data });
+  afterSave('meal', 'Obrok dodan.');
 });
 
 /* ============ SPREMLJENI OBROCI (PREDLOŠCI) ============ */
@@ -880,12 +1019,10 @@ document.getElementById('addAct').addEventListener('click', ()=>{
   const date = document.getElementById('actDate').value || todayStr();
   if(!name){ showToast('Upiši naziv aktivnosti.'); return; }
   if(!kcal || kcal <= 0){ showToast('Unesi valjanu vrijednost potrošenih kalorija.'); return; }
-  state.activities.push({ id: uid(), date, name, kcal });
-  saveData();
-  document.getElementById('actName').value = '';
-  document.getElementById('actKcal').value = '';
-  renderToday(); renderCalendar();
-  showToast('Aktivnost dodana.');
+  const cur = edited('act');
+  if(cur) Object.assign(cur, { date, name, kcal, upd: Date.now() });
+  else state.activities.push({ id: uid(), date, name, kcal });
+  afterSave('act', 'Aktivnost dodana.');
 });
 
 /* ---------- Koraci -> kalorije ----------
@@ -936,26 +1073,27 @@ document.getElementById('addSteps').addEventListener('click', ()=>{
   if(!est){ showToast('Za izračun kalorija prvo unesi barem jednu težinu.'); return; }
   const name = `Hodanje (${steps.toLocaleString('hr-HR')} koraka)`;
   // Jedan unos koraka po danu: novi broj zamjenjuje stari.
-  const existing = state.activities.find(a=>a.date===date && a.steps);
-  if(existing){ existing.steps = steps; existing.kcal = est.kcal; existing.name = name; }
-  else { state.activities.push({ id: uid(), date, name, kcal: est.kcal, steps }); }
-  saveData();
-  document.getElementById('actSteps').value = '';
-  updateStepsPreview();
-  renderToday(); renderCalendar();
-  showToast(existing ? `Koraci ažurirani (≈ ${est.kcal} kcal).` : `Koraci spremljeni (≈ ${est.kcal} kcal).`);
+  const cur = edited('steps');
+  const existing = state.activities.find(a=>a.date===date && a.steps && a!==cur);
+  if(cur && existing) state.activities = state.activities.filter(a=>a!==existing);
+  const target = cur || existing;
+  const data = { date, name, kcal: est.kcal, steps, upd: Date.now() };
+  if(target) Object.assign(target, data);
+  else state.activities.push({ id: uid(), ...data });
+  afterSave('steps', existing ? `Koraci ažurirani (≈ ${est.kcal} kcal).` : `Koraci spremljeni (≈ ${est.kcal} kcal).`);
 });
 
 document.getElementById('addWeight').addEventListener('click', ()=>{
   const kg = parseFloat(document.getElementById('weightKg').value);
   const date = document.getElementById('weightDate').value || todayStr();
   if(!kg || kg <= 0){ showToast('Unesi valjanu težinu.'); return; }
-  const existing = state.weights.find(w=>w.date===date);
-  if(existing){ existing.kg = kg; } else { state.weights.push({ id: uid(), date, kg }); }
-  saveData();
-  document.getElementById('weightKg').value = '';
-  renderToday(); renderCalendar();
-  showToast('Težina spremljena.');
+  const cur = edited('weight');
+  const existing = state.weights.find(w=>w.date===date && w!==cur);
+  if(cur && existing) state.weights = state.weights.filter(w=>w!==existing);
+  const target = cur || existing;
+  if(target) Object.assign(target, { date, kg, upd: Date.now() });
+  else state.weights.push({ id: uid(), date, kg, upd: Date.now() });
+  afterSave('weight', 'Težina spremljena.');
 });
 
 /* ============ TODAY SUMMARY ============ */
@@ -1140,6 +1278,9 @@ function renderCalendar(){
   if(selectedDate) renderDayReceipt(selectedDate);
 }
 
+function rowActions(kind, id){
+  return `<button class="icon-btn" data-edit="${kind}:${id}" title="Uredi" aria-label="Uredi">✎</button><button class="icon-btn" data-del="${kind}:${id}" title="Obriši" aria-label="Obriši">✕</button>`;
+}
 function renderDayReceipt(iso){
   const panel = document.getElementById('dayReceipt');
   panel.style.display = 'block';
@@ -1153,19 +1294,19 @@ function renderDayReceipt(iso){
   mealsD.forEach(m=>{
     rows += `<div class="rline">
       <span>${MEAL_LABELS[m.type]}${m.note?` <span class="tag">(${escapeHtml(m.note)})</span>`:''}</span>
-      <span>${m.kcal} kcal <button class="icon-btn" data-del="meal:${m.id}" title="Obriši">✕</button></span>
+      <span>${m.kcal} kcal ${rowActions('meal', m.id)}</span>
     </div>`;
   });
   actsD.forEach(a=>{
     rows += `<div class="rline">
       <span>${escapeHtml(a.name)} <span class="tag">(aktivnost)</span></span>
-      <span>−${a.kcal} kcal <button class="icon-btn" data-del="act:${a.id}" title="Obriši">✕</button></span>
+      <span>−${a.kcal} kcal ${rowActions('act', a.id)}</span>
     </div>`;
   });
   if(wD){
     rows += `<div class="rline">
       <span>Težina</span>
-      <span>${wD.kg} kg <button class="icon-btn" data-del="weight:${wD.id}" title="Obriši">✕</button></span>
+      <span>${wD.kg} kg ${rowActions('weight', wD.id)}</span>
     </div>`;
   }
   if(!rows){
@@ -1178,9 +1319,12 @@ function renderDayReceipt(iso){
     ${(mealsD.length||actsD.length) ? `<div class="rline total"><span>Neto (uneseno − potrošeno)</span><span>${kcalIn-kcalOut} kcal</span></div>` : ''}
   `;
 
+  panel.querySelectorAll('[data-edit]').forEach(btn=>btn.addEventListener('click', ()=>startEdit(...btn.dataset.edit.split(':'))));
   panel.querySelectorAll('[data-del]').forEach(btn=>{
     btn.addEventListener('click', ()=>{
+      if(!confirm('Obrisati ovaj unos?')) return;
       const [kind,id] = btn.dataset.del.split(':');
+      if(editing && editing.id === id) endEdit();
       if(kind==='meal') state.meals = state.meals.filter(m=>m.id!==id);
       if(kind==='act') state.activities = state.activities.filter(a=>a.id!==id);
       if(kind==='weight') state.weights = state.weights.filter(w=>w.id!==id);
@@ -1196,7 +1340,7 @@ function renderDayReceipt(iso){
 function escapeHtml(str){
   const div = document.createElement('div');
   div.textContent = str;
-  return div.innerHTML;
+  return div.innerHTML.replace(/"/g, '&quot;');
 }
 
 /* ============ CHARTS ============ */
@@ -1222,7 +1366,9 @@ const zoneBandsPlugin = {
       const yBottom = y.getPixelForValue(band.from);
       ctx.fillStyle = band.color;
       ctx.fillRect(chartArea.left, yTop, chartArea.right - chartArea.left, yBottom - yTop);
-      if(band.label){
+      // Natpis samo ako se vidi dovoljno zone; inače bi prekrio natpis susjedne.
+      const visible = Math.min(yBottom, chartArea.bottom) - Math.max(yTop, chartArea.top);
+      if(band.label && visible >= 18){
         ctx.font = "600 10px 'IBM Plex Mono', monospace";
         ctx.fillStyle = band.labelColor || '#7a7a6a';
         ctx.textAlign = 'right';
@@ -1250,7 +1396,7 @@ function lastNDates(n){
   for(let i=n-1;i>=0;i--){
     const d = new Date(base);
     d.setDate(d.getDate()-i);
-    dates.push(d.toISOString().slice(0,10));
+    dates.push(isoDate(d));
   }
   return dates;
 }
@@ -1304,7 +1450,7 @@ function renderTrendChart(){
 
   const axis = [];
   for(let d = new Date(startDate+'T00:00:00'); d <= new Date(endDate+'T00:00:00'); d.setDate(d.getDate()+1)){
-    axis.push(new Date(d).toISOString().slice(0,10));
+    axis.push(isoDate(d));
   }
   const wMap = {};
   sortedW.forEach(w=>wMap[w.date]=w.kg);
@@ -1337,6 +1483,18 @@ function renderTrendChart(){
   const datasets = [
     { label:'Težina', data:actualData, borderColor:'#a83f30', backgroundColor:'rgba(168,63,48,0.12)', spanGaps:true, tension:.25, pointRadius:3, fill:false }
   ];
+
+  // Prosjek 7 dana (taj dan i 6 prije njega) ublažava dnevna kolebanja vode i hrane.
+  if(sortedW.length >= 3){
+    const lastW = sortedW[sortedW.length-1].date;
+    const avgData = axis.map((d,i)=>{
+      if(d > lastW) return null;
+      const vals = actualData.slice(Math.max(0, i-6), i+1).filter(v=>v !== null);
+      return vals.length ? +(vals.reduce((s,v)=>s+v,0)/vals.length).toFixed(2) : null;
+    });
+    Object.assign(datasets[0], { borderWidth:1.5, borderColor:'rgba(168,63,48,0.45)', pointBackgroundColor:'#a83f30' });
+    datasets.push({ label:'Prosjek 7 dana', data:avgData, borderColor:'#2f6b5e', borderWidth:3, spanGaps:true, tension:.25, pointRadius:0, fill:false });
+  }
 
   // Projekcija do cilja: ako je zadan i cilj i rok, linija ide koso od prve izmjerene težine
   // do cilja na taj datum (pa ostaje ravna); ako je zadan samo cilj (bez roka), linija je ravna.
@@ -1379,7 +1537,8 @@ function renderTrendChart(){
     const allVals = [...actualData, ...datasets.slice(1).flatMap(ds=>ds.data)].filter(v=>v!==null && v!==undefined);
     const dataMin = allVals.length ? Math.min(...allVals) : normalMax;
     const dataMax = allVals.length ? Math.max(...allVals) : normalMax;
-    yMin = Math.max(75, +(Math.min(normalMin, dataMin) - 2).toFixed(1));
+    // Donja granica: 75 kg ili više, ali uvijek dovoljno nisko za sve podatke i dio zelene zone.
+    yMin = +Math.min(Math.max(75, normalMin - 2), dataMin - 2, normalMax - 3).toFixed(1);
     yMax = +(Math.max(dataMax, normalMax) + 2).toFixed(1);
   }
 
@@ -1389,10 +1548,11 @@ function renderTrendChart(){
     data:{ labels, datasets },
     options:{
       responsive:true,
+      aspectRatio: isNarrow ? 1.4 : 2, // na telefonu viši, da uz legendu ostane mjesta za graf
       events:[],
       layout:{ padding:{ right: target ? 52 : 8 } },
       plugins:{
-        legend:{ display:false },
+        legend:{ display: datasets.length > 1, position:'bottom', labels:{ font:{ family:'Inter' }, boxWidth:16, boxHeight:2 } },
         zoneBands:{ bands },
         tooltip:{ enabled:false }
       },
@@ -1419,7 +1579,7 @@ function renderTrendChart(){
     }] : []
   });
 
-  const recentVals = actualData.slice(Math.max(0, axis.length-7)).filter(v=>v!==null && v!==undefined);
+  const recentVals = sortedW.filter(w=>w.date > addDays(todayIso, -7) && w.date <= todayIso).map(w=>w.kg);
   const weeklyAvg = recentVals.length ? (recentVals.reduce((s,v)=>s+v,0)/recentVals.length) : null;
   const lastKnown = [...actualData].reverse().find(v=>v!==null && v!==undefined);
   let captionText = '';
@@ -1456,7 +1616,7 @@ function chartDateRange(){
       const end = new Date();
       dateRange = [];
       for(let d=new Date(start); d<=end; d.setDate(d.getDate()+1)){
-        dateRange.push(new Date(d).toISOString().slice(0,10));
+        dateRange.push(isoDate(d));
       }
     }
   } else {
@@ -1576,11 +1736,12 @@ function downloadBlob(content, filename, type){
   a.href = url; a.download = filename;
   document.body.appendChild(a); a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(()=>URL.revokeObjectURL(url), 60000); // Safari datoteku čita tek nakon klika
 }
 
 document.getElementById('exportJson').addEventListener('click', ()=>{
   downloadBlob(JSON.stringify(state, null, 2), `dnevnik-backup-${todayStr()}.json`, 'application/json');
+  writeBackupInfo({ at: Date.now(), snooze: 0 });
   showToast('JSON izvezen.');
 });
 
@@ -1601,46 +1762,14 @@ document.getElementById('exportCsv').addEventListener('click', ()=>{
   showToast('CSV izvezen.');
 });
 
-document.getElementById('importFile').addEventListener('change', (e)=>{
-  const file = e.target.files[0];
-  if(!file) return;
-  const reader = new FileReader();
-  reader.onload = ()=>{
-    try{
-      const parsed = JSON.parse(reader.result);
-      if(!parsed.meals || !parsed.activities || !parsed.weights){
-        showToast('Datoteka ne izgleda kao valjan backup.');
-        return;
-      }
-      state = parsed;
-      if(!state.settings) state.settings = { goal:null, height:null };
-      if(!state.presets) state.presets = [];
-      saveData();
-      document.getElementById('setGoal').value = state.settings.goal ?? '';
-      document.getElementById('setHeight').value = state.settings.height ?? '';
-      document.getElementById('setTargetWeight').value = state.settings.targetWeight ?? '';
-      document.getElementById('setTargetDate').value = state.settings.targetDate ?? '';
-      renderToday(); renderCalendar(); renderCharts(); renderPresets();
-      showToast('Backup uspješno uvezen.');
-    }catch(err){
-      showToast('Greška pri čitanju datoteke.');
-    }
-  };
-  reader.readAsText(file);
-  e.target.value = '';
-});
-
 document.getElementById('clearAll').addEventListener('click', ()=>{
   if(!confirm('Sigurno želiš trajno obrisati sve podatke iz ovog preglednika? Ova radnja se ne može poništiti.')) return;
-  state = { meals:[], activities:[], weights:[], settings:{ goal:null, height:null, targetWeight:null, targetDate:null }, presets:[] };
+  state = emptyState();
   saveData();
-  document.getElementById('setGoal').value = '';
-  document.getElementById('setHeight').value = '';
-  document.getElementById('setTargetWeight').value = '';
-  document.getElementById('setTargetDate').value = '';
   selectedDate = null;
   document.getElementById('dayReceipt').style.display='none';
-  renderToday(); renderCalendar(); renderCharts(); renderPresets();
+  endEdit();
+  refreshAll();
   showToast('Svi podaci su obrisani.');
 });
 
@@ -1687,6 +1816,10 @@ document.getElementById('calcRun').addEventListener('click', ()=>{
   const weeklyRateKg = diffKg / weeks;
 
   const minSafe = sex === 'm' ? 1500 : 1200;
+  const tooLow = dailyTarget < minSafe;
+  // Najkraći rok uz koji dnevni unos ne pada ispod minimuma (i tempo ne prelazi 1 kg tjedno)
+  const safeWeeks = diffKg < 0 && tdee > minSafe
+    ? Math.ceil(Math.max(-totalKcalNeeded / ((tdee - minSafe) * 7), -diffKg)) : null;
   const warnings = [];
   if(Math.abs(weeklyRateKg) > 1){
     warnings.push(`Traženi tempo (${weeklyRateKg.toFixed(2)} kg/tjedan) je brži od uobičajeno preporučenog raspona (do ~0.5–1 kg tjedno). Razmisli o dužem roku.`);
@@ -1704,22 +1837,24 @@ document.getElementById('calcRun').addEventListener('click', ()=>{
     <div class="rline"><span>Tempo</span><span>${weeklyRateKg>=0?'+':''}${weeklyRateKg.toFixed(2)} kg/tjedan</span></div>
     <div class="rline total"><span>Preporučeni dnevni unos</span><span>${Math.round(dailyTarget)} kcal</span></div>
     ${warnings.length ? `<div style="margin-top:12px;padding:10px 12px;background:rgba(168,63,48,0.08);border:1px dashed var(--brick);border-radius:8px;">${warnings.map(w=>`<p style="margin:0 0 6px;font-size:12.5px;color:var(--brick);">⚠ ${w}</p>`).join('')}</div>` : ''}
-    <div style="margin-top:14px;"><button class="btn" id="calcApplyGoal">Postavi kao dnevni cilj</button></div>
+    ${tooLow
+      ? `<p class="empty-note" style="margin:14px 0 0;">Cilj ispod ${minSafe} kcal ne može se postaviti.${safeWeeks ? ` Uz ovu aktivnost realan rok je barem ${safeWeeks} tj.` : ''}</p>`
+      : `${activity > 1.2 ? '<p class="empty-note" style="margin:14px 0 0;">Ovaj cilj već uključuje tvoju aktivnost, pa će se uračunavanje potrošenih kalorija isključiti da se ne broje dvaput.</p>' : ''}
+    <div style="margin-top:14px;"><button class="btn" id="calcApplyGoal">Postavi kao dnevni cilj</button></div>`}
   `;
+  if(tooLow) return;
 
   document.getElementById('calcApplyGoal').addEventListener('click', ()=>{
     const goalValue = Math.round(dailyTarget);
     state.settings.goal = goalValue;
+    if(activity > 1.2) state.settings.creditExercise = false;
     if(!state.settings.height) state.settings.height = height;
     state.settings.targetWeight = target;
     const targetDateObj = new Date();
     targetDateObj.setDate(targetDateObj.getDate() + Math.round(weeks*7));
-    state.settings.targetDate = targetDateObj.toISOString().slice(0,10);
+    state.settings.targetDate = isoDate(targetDateObj);
     saveData();
-    document.getElementById('setGoal').value = goalValue;
-    document.getElementById('setHeight').value = state.settings.height;
-    document.getElementById('setTargetWeight').value = state.settings.targetWeight;
-    document.getElementById('setTargetDate').value = state.settings.targetDate;
+    fillSettings();
     renderToday();
     renderCalendar();
     showToast(`Cilj postavljen: ${goalValue} kcal/dan, ${target} kg do ${fmtDateHr(state.settings.targetDate)}.`);
@@ -1742,6 +1877,36 @@ function jarWave(top, amp, ph){
   }
   d += ` L${JAR.X1},${JAR.YB} L${JAR.X0},${JAR.YB} Z`;
   return d;
+}
+
+/* Animacija traje dok se razina ne smiri i još par sekundi, pa stane da ne troši bateriju. */
+const JAR_ANIM_MS = 8000;
+const JAR_FRAME_MS = 28; // ~30 sličica u sekundi, neovisno o osvježavanju ekrana
+let jarRunning = false, jarUntil = 0, jarLast = 0;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+function startJar(){
+  if(reducedMotion.matches){ jarCur = jarTgt; drawJar(); return; }
+  jarUntil = performance.now() + JAR_ANIM_MS;
+  if(jarRunning) return;
+  jarRunning = true;
+  requestAnimationFrame(jarFrame);
+}
+function jarFrame(now){
+  if(!document.getElementById('tab-staklenka').classList.contains('active')){ jarRunning = false; return; }
+  if(now - jarLast >= JAR_FRAME_MS){
+    jarLast = now;
+    jarT += 0.08;
+    jarCur += (jarTgt - jarCur) * 0.15;
+    drawJar();
+    if(now > jarUntil && Math.abs(jarTgt - jarCur) < 0.001){ jarRunning = false; return; }
+  }
+  requestAnimationFrame(jarFrame);
+}
+function drawJar(){
+  const top = JAR.YB - JAR.H * jarCur;
+  const amp = Math.min(3, jarCur * 60);
+  document.getElementById('jarFluid').setAttribute('d', jarWave(top, amp, jarT));
+  document.getElementById('jarFluid2').setAttribute('d', jarWave(top + 4, amp, jarT + 1.5));
 }
 
 function renderJar(){
@@ -1781,6 +1946,7 @@ function renderJar(){
   const excessL = excessKg / FAT_DENSITY;
   const lostKg = Math.max(0, start - current);
   jarTgt = frac;
+  startJar();
 
   let ticks = '';
   for(let i = 0; i <= 4; i++){
@@ -1829,23 +1995,146 @@ function renderJar(){
     : `${unitText}: svih ${fmtUnits(total)} je istopljeno, cilj je postignut.`;
 }
 
-(function jarLoop(){
-  const panel = document.getElementById('tab-staklenka');
-  if(panel && panel.classList.contains('active')){
-    jarT += 0.04;
-    jarCur += (jarTgt - jarCur) * 0.08;
-    const top = JAR.YB - JAR.H * jarCur;
-    const amp = Math.min(3, jarCur * 60);
-    document.getElementById('jarFluid').setAttribute('d', jarWave(top, amp, jarT));
-    document.getElementById('jarFluid2').setAttribute('d', jarWave(top + 4, amp, jarT + 1.5));
-  }
-  requestAnimationFrame(jarLoop);
-})();
+/* ============ BACKUP, UVOZ I USKLAĐIVANJE KARTICA (isti blok u sve tri aplikacije) ============ */
+const BACKUP_EVERY_DAYS = 30;
+
+function readBackupInfo(){
+  try{ return JSON.parse(localStorage.getItem(BACKUP_KEY)) || {}; }catch(e){ return {}; }
+}
+function writeBackupInfo(info){
+  try{ localStorage.setItem(BACKUP_KEY, JSON.stringify({ ...readBackupInfo(), ...info })); }catch(e){ console.warn(e); }
+  renderBackup();
+}
+function renderBackup(){
+  const { at, snooze } = readBackupInfo();
+  const days = at ? Math.max(0, Math.floor((Date.now() - at) / 864e5)) : null;
+  const ago = days === 0 ? 'danas' : `prije ${days} ${days % 10 === 1 && days % 100 !== 11 ? 'dan' : 'dana'}`;
+  document.getElementById('backupInfo').textContent = at
+    ? `Zadnji backup s ovog uređaja: ${fmtDateHr(isoDate(new Date(at)))} (${ago}).`
+    : 'S ovog uređaja još nije napravljen backup.';
+  const due = entryCount(state) >= 10 && (days === null || days >= BACKUP_EVERY_DAYS) && !(snooze > Date.now());
+  document.getElementById('backupReminder').hidden = !due;
+  document.getElementById('backupReminderText').textContent = at
+    ? `Zadnji backup je napravljen ${ago}. Podaci postoje samo na ovom uređaju.`
+    : 'Još nemaš backup, a podaci postoje samo na ovom uređaju.';
+  document.getElementById('corruptBox').hidden = corruptKeys().length === 0;
+}
+document.getElementById('backupNow').addEventListener('click', ()=>document.getElementById('exportJson').click());
+document.getElementById('backupLater').addEventListener('click', ()=>writeBackupInfo({ snooze: Date.now() + 7*864e5 }));
+document.getElementById('corruptSave').addEventListener('click', ()=>{
+  corruptKeys().forEach(k=>downloadBlob(localStorage.getItem(k), `${k}.txt`, 'text/plain;charset=utf-8'));
+});
+document.getElementById('corruptDrop').addEventListener('click', ()=>{
+  if(!confirm('Trajno ukloniti kopiju oštećenog zapisa? Prvo je preuzmi ako ti još treba.')) return;
+  corruptKeys().forEach(k=>localStorage.removeItem(k));
+  renderBackup();
+});
+
+/* Spaja popise: od zapisa s istim ključem ostaje onaj s novijom izmjenom (upd), a kad su jednaki, postojeći. */
+function mergeLists(mine, theirs, ...keys){
+  return keys.reduce((list, keyOf)=>{
+    const map = new Map();
+    list.forEach(x=>{
+      const k = keyOf(x) ?? x; // bez ključa: zapis se ne spaja ni s čim
+      const cur = map.get(k);
+      if(!cur || (x.upd || 0) > (cur.upd || 0)) map.set(k, x);
+    });
+    return [...map.values()];
+  }, [...mine, ...theirs]);
+}
+// Postavke: vrijede postojeće, a iz datoteke se popunjavaju samo one koje ovdje nisu postavljene.
+function mergeSettings(mine, theirs){
+  return { ...theirs, ...Object.fromEntries(Object.entries(mine).filter(([,v])=>v !== null && v !== undefined)) };
+}
+
+let pendingImport = null;
+function closeImport(){
+  pendingImport = null;
+  document.getElementById('importChoice').hidden = true;
+}
+function applyImport(next, msg){
+  state = next;
+  closeImport();
+  endEdit();
+  saveData();
+  refreshAll();
+  showToast(msg);
+}
+document.getElementById('importFile').addEventListener('change', (e)=>{
+  const file = e.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = ()=>{
+    try{
+      const parsed = JSON.parse(reader.result);
+      if(!isBackup(parsed)){ showToast('Datoteka ne izgleda kao backup ovog dnevnika.'); return; }
+      const incoming = normalize(parsed);
+      if(!entryCount(state)){ applyImport(incoming, `Backup uvezen (broj unosa: ${entryCount(incoming)}).`); return; }
+      pendingImport = incoming;
+      document.getElementById('importText').textContent =
+        `Broj unosa u datoteci: ${entryCount(incoming)}, u ovom pregledniku: ${entryCount(state)}. ` +
+        '„Spoji” dodaje ono što ovdje nedostaje i zadržava postojeće (unosi koje si ovdje obrisao, a u datoteci su, vraćaju se). „Zamijeni” briše sve ovdje i ostavlja samo podatke iz datoteke.';
+      document.getElementById('importChoice').hidden = false;
+      document.getElementById('importChoice').scrollIntoView({ behavior:'smooth', block:'nearest' });
+    }catch(err){
+      console.warn(err);
+      showToast('Greška pri čitanju datoteke.');
+    }
+  };
+  reader.readAsText(file);
+  e.target.value = '';
+});
+document.getElementById('importMerge').addEventListener('click', ()=>{
+  if(!pendingImport) return;
+  const before = entryCount(state);
+  const next = mergeState(state, pendingImport);
+  applyImport(next, `Podaci spojeni (novih unosa: ${entryCount(next) - before}).`);
+});
+document.getElementById('importReplace').addEventListener('click', ()=>{
+  if(pendingImport) applyImport(pendingImport, `Backup uvezen (broj unosa: ${entryCount(pendingImport)}).`);
+});
+document.getElementById('importCancel').addEventListener('click', closeImport);
+
+/* Druga kartica ili prozor istog dnevnika je nešto spremio: preuzmi to umjesto da se prepiše. */
+function syncFromStorage(){
+  if(localStorage.getItem(LS_KEY) === lastRaw) return;
+  state = loadData();
+  refreshAll();
+}
+window.addEventListener('storage', e=>{
+  if(e.key === LS_KEY || e.key === null) syncFromStorage();
+  else if(e.key === BACKUP_KEY) renderBackup();
+});
+/* Ako aplikacija ostane otvorena preko ponoći, datumi u formama se pomaknu na novi dan. */
+let lastToday = todayStr();
+document.addEventListener('visibilitychange', ()=>{
+  if(document.visibilityState !== 'visible') return;
+  syncFromStorage();
+  const t = todayStr();
+  if(t === lastToday) return;
+  if(!isEditing()) DATE_FIELDS.forEach(id=>{
+    const el = document.getElementById(id);
+    if(el.value === lastToday) el.value = t;
+  });
+  lastToday = t;
+  refreshAll();
+});
+/* Zamoli preglednik da ne briše podatke kad mu ponestane mjesta. */
+if(navigator.storage && navigator.storage.persist && entryCount(state)){
+  navigator.storage.persisted().then(ok=>ok || navigator.storage.persist()).catch(()=>{});
+}
 
 /* ============ INIT ============ */
-renderToday();
-renderCalendar();
-renderPresets();
+function refreshAll(){
+  fillSettings();
+  renderToday();
+  renderCalendar();
+  renderPresets();
+  renderBackup();
+  if(document.getElementById('tab-grafovi').classList.contains('active')) renderCharts();
+  if(document.getElementById('tab-staklenka').classList.contains('active')) renderJar();
+}
+refreshAll();
 
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW registracija nije uspjela', e));

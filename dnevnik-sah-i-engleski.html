@@ -309,6 +309,15 @@
     .export-actions .btn{flex:1 1 100%;text-align:center;}
     .toast-msg{bottom:calc(84px + env(safe-area-inset-bottom));max-width:calc(100% - 32px);text-align:center;}
   }
+  /* Obavijesti (backup, uvoz) i uređivanje unosa */
+  .notice{padding:14px;margin:0 0 18px;border:1px dashed var(--line-strong);border-radius:10px;background:var(--paper-inv);font-size:13.5px;line-height:1.45;}
+  .notice p{margin:0 0 10px;}
+  .notice .acts{display:flex;gap:8px;flex-wrap:wrap;}
+  [hidden]{display:none !important;}
+  fieldset.form-card.editing{border-color:var(--ink-soft);box-shadow:0 0 0 2px rgba(34,37,29,.12);}
+  .receipt .rline > span:first-child{min-width:0;overflow-wrap:anywhere;}
+  .receipt .rline > span:last-child{white-space:nowrap;}
+  @media (max-width:720px){ button.icon-btn{min-height:44px;} }
 </style>
 </head>
 <body>
@@ -330,6 +339,13 @@
 
     <!-- ===================== UNOS ===================== -->
     <section class="tabpanel active" id="tab-unos">
+      <div class="notice" id="backupReminder" hidden>
+        <p id="backupReminderText"></p>
+        <div class="acts">
+          <button class="btn" id="backupNow" type="button">Izvezi backup</button>
+          <button class="btn ghost" id="backupLater" type="button">Podsjeti za 7 dana</button>
+        </div>
+      </div>
       <h2 class="section-title">Ovaj tjedan</h2>
       <p class="section-hint">Od ponedjeljka do danas.</p>
 
@@ -387,10 +403,10 @@
               <datalist id="chessNotes"></datalist>
             </div>
           </div>
-          <div class="form-actions"><button class="btn walnut-btn" id="addChess">Dodaj partiju</button></div>
+          <div class="form-actions"><button class="btn walnut-btn" id="addChess">Dodaj partiju</button><button class="btn ghost" id="cancelChess" type="button" hidden>Odustani</button></div>
         </fieldset>
 
-        <fieldset class="form-card">
+        <fieldset class="form-card" id="engForm">
           <legend>Engleski · razgovor</legend>
           <div class="field-row">
             <div class="field">
@@ -410,7 +426,7 @@
               <datalist id="engNotes"></datalist>
             </div>
           </div>
-          <div class="form-actions"><button class="btn" id="addEng">Dodaj razgovor</button></div>
+          <div class="form-actions"><button class="btn" id="addEng">Dodaj razgovor</button><button class="btn ghost" id="cancelEng" type="button" hidden>Odustani</button></div>
         </fieldset>
       </div>
 
@@ -523,6 +539,23 @@
         </label>
       </div>
 
+      <p class="section-hint" id="backupInfo"></p>
+      <div class="notice" id="importChoice" hidden>
+        <p id="importText"></p>
+        <div class="acts">
+          <button class="btn" id="importMerge" type="button">Spoji</button>
+          <button class="btn brick-btn" id="importReplace" type="button">Zamijeni</button>
+          <button class="btn ghost" id="importCancel" type="button">Odustani</button>
+        </div>
+      </div>
+      <div class="notice" id="corruptBox" hidden>
+        <p>Pronađen je zapis koji se nije mogao pročitati. Njegova kopija je sačuvana na ovom uređaju.</p>
+        <div class="acts">
+          <button class="btn" id="corruptSave" type="button">Preuzmi kopiju</button>
+          <button class="btn ghost" id="corruptDrop" type="button">Ukloni kopiju</button>
+        </div>
+      </div>
+
       <div class="danger-zone">
         <h3>Opasna zona</h3>
         <p style="margin:0 0 10px;font-size:13.5px;color:var(--ink-soft);">Ovo trajno briše sve partije, učenje, razgovore i postavke iz ovog preglednika.</p>
@@ -539,10 +572,12 @@
 
 <script>
 /* Verzija aplikacije: povećaj kod svake izmjene (vidi CLAUDE.md). */
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 
 /* ============ DATA LAYER ============ */
 const LS_KEY = 'chess_english_v1';
+const BACKUP_KEY = LS_KEY + '_backup';      // { at, snooze } u ms; odvojeno od podataka dnevnika
+const BAD_PREFIX = LS_KEY + '_osteceno_';   // kopije zapisa koji se nisu mogli pročitati
 const DEFAULT_GAME_MIN = { daily:10, rapid:25, blitz:8 };
 const FORMAT_LABELS = { daily:'Daily', rapid:'Rapid', blitz:'Blitz' };
 const COLORS = { partija:'#7a4a26', ucenje:'#b5832e', engleski:'#2f4a6d', daily:'#a98458', rapid:'#7a4a26', blitz:'#c4552e' };
@@ -551,21 +586,53 @@ function emptyState(){
   return { entries:[], settings:{ goalChess:null, goalEng:null, gameMin:{ ...DEFAULT_GAME_MIN } } };
 }
 function normalize(s){
+  if(!s || typeof s !== 'object') s = {};
   if(!Array.isArray(s.entries)) s.entries = [];
-  if(!s.settings) s.settings = {};
+  s.entries = s.entries.filter(e=>e && typeof e.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.date) && Number.isFinite(e.minutes));
+  s.entries.forEach(e=>{ if(!e.id) e.id = uid(); });
+  if(!s.settings || typeof s.settings !== 'object') s.settings = {};
   s.settings.gameMin = { ...DEFAULT_GAME_MIN, ...(s.settings.gameMin || {}) };
   delete s.timer; // ostatak štoperice iz verzije 1.0.0
   return s;
 }
-function loadData(){
+let lastRaw = null; // zadnji zapis koji je ova kartica pročitala ili spremila
+
+// Nečitljiv zapis sačuvaj pod drugim ključem, da ga prvi novi unos ne prepiše.
+function keepCorrupt(raw){
   try{
-    const raw = localStorage.getItem(LS_KEY);
+    if(corruptKeys().some(k=>localStorage.getItem(k) === raw)) return;
+    localStorage.setItem(BAD_PREFIX + Date.now(), raw);
+    alert('Spremljeni podaci su oštećeni i ne mogu se pročitati. Sačuvana je njihova kopija: možeš je preuzeti u tabu Izvoz.');
+  }catch(e){ console.warn('Kopija oštećenog zapisa nije spremljena', e); }
+}
+function corruptKeys(){ return Object.keys(localStorage).filter(k=>k.startsWith(BAD_PREFIX)); }
+function loadData(){
+  let raw = null;
+  try{
+    raw = localStorage.getItem(LS_KEY);
+    lastRaw = raw;
     if(raw) return normalize(JSON.parse(raw));
-  }catch(e){ console.warn('Greška pri čitanju localStorage', e); }
+  }catch(e){
+    console.warn('Greška pri čitanju localStorage', e);
+    if(raw) keepCorrupt(raw);
+  }
   return emptyState();
 }
 function saveData(){
-  localStorage.setItem(LS_KEY, JSON.stringify(state));
+  const raw = JSON.stringify(state);
+  try{
+    localStorage.setItem(LS_KEY, raw);
+    lastRaw = raw;
+  }catch(e){
+    alert('Spremanje nije uspjelo: preglednik nema mjesta ili ne dopušta pohranu. Odmah izvezi backup u tabu Izvoz.');
+  }
+  renderBackup();
+}
+// Backup dnevnika potrošnje također ima "entries", ali bez minuta.
+function isBackup(p){ return !!p && Array.isArray(p.entries) && p.entries.every(e=>e && 'minutes' in e); }
+function entryCount(s){ return s.entries.length; }
+function mergeState(mine, theirs){
+  return normalize({ ...mine, entries: mergeLists(mine.entries, theirs.entries, e=>e.id), settings: mergeSettings(mine.settings, theirs.settings) });
 }
 let state = loadData();
 
@@ -598,7 +665,7 @@ function inRange(e, from, to){ return e.date >= from && e.date <= to; }
 function escapeHtml(str){
   const div = document.createElement('div');
   div.textContent = str;
-  return div.innerHTML;
+  return div.innerHTML.replace(/"/g, '&quot;');
 }
 
 function showToast(msg){
@@ -623,16 +690,13 @@ function entryLabel(e){
 function entryColor(e){ return e.type === 'partija' ? COLORS[e.format] : COLORS[e.type]; }
 
 /* ============ TABS ============ */
-document.querySelectorAll('nav.tabs button').forEach(btn=>{
-  btn.addEventListener('click', ()=>{
-    document.querySelectorAll('nav.tabs button').forEach(b=>b.classList.remove('active'));
-    document.querySelectorAll('section.tabpanel').forEach(s=>s.classList.remove('active'));
-    btn.classList.add('active');
-    document.getElementById('tab-'+btn.dataset.tab).classList.add('active');
-    if(btn.dataset.tab === 'kalendar') renderCalendar();
-    if(btn.dataset.tab === 'statistika') renderStats();
-  });
-});
+function showTab(name){
+  document.querySelectorAll('nav.tabs button').forEach(b=>b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('section.tabpanel').forEach(s=>s.classList.toggle('active', s.id === 'tab-'+name));
+  if(name === 'kalendar') renderCalendar();
+  if(name === 'statistika') renderStats();
+}
+document.querySelectorAll('nav.tabs button').forEach(btn=>btn.addEventListener('click', ()=>showTab(btn.dataset.tab)));
 
 // Segmentirani odabir: vraća trenutnu vrijednost i javlja promjenu.
 function bindSeg(id, attr, onChange){
@@ -650,6 +714,9 @@ function setSeg(id, attr, value){
 }
 
 /* ============ UNOS ============ */
+const DATE_FIELDS = ['chessDate', 'engDate'];
+let editing = null; // { form:'chess'|'eng', id } dok se uređuje postojeći unos
+function isEditing(){ return !!editing; }
 document.getElementById('chessDate').value = todayStr();
 document.getElementById('engDate').value = todayStr();
 
@@ -676,49 +743,103 @@ function setChessMode(mode){
   setSeg('chessMode', 'mode', mode);
   document.getElementById('gameFields').style.display = mode === 'partija' ? 'block' : 'none';
   document.getElementById('learnFields').style.display = mode === 'ucenje' ? 'block' : 'none';
-  document.getElementById('addChess').textContent = mode === 'partija' ? 'Dodaj partiju' : 'Dodaj učenje';
+  document.getElementById('addChess').textContent = editing && editing.form === 'chess' ? 'Spremi izmjene'
+    : mode === 'partija' ? 'Dodaj partiju' : 'Dodaj učenje';
 }
 bindSeg('chessMode', 'mode', setChessMode);
 
+function clearForm(form){
+  if(form === 'chess'){
+    document.getElementById('gameCount').value = 1;
+    document.getElementById('learnMin').value = '';
+    document.getElementById('chessNote').value = '';
+    gameMinTouched = false;
+    suggestGameMin();
+  } else {
+    document.getElementById('engMin').value = '';
+    document.getElementById('engNote').value = '';
+  }
+}
+function showEditing(form, on){
+  document.getElementById(form === 'chess' ? 'chessForm' : 'engForm').classList.toggle('editing', on);
+  document.getElementById(form === 'chess' ? 'cancelChess' : 'cancelEng').hidden = !on;
+  if(form === 'chess') setChessMode(segValue('chessMode','mode'));
+  else document.getElementById('addEng').textContent = on ? 'Spremi izmjene' : 'Dodaj razgovor';
+}
+function startEdit(id){
+  const e = state.entries.find(x=>x.id === id);
+  if(!e) return;
+  endEdit();
+  const form = e.cat === 'engleski' ? 'eng' : 'chess';
+  editing = { form, id };
+  showTab('unos');
+  if(form === 'chess'){
+    setChessMode(e.type);
+    if(e.type === 'partija'){
+      setSeg('gameFormat', 'format', e.format);
+      document.getElementById('gameCount').value = e.games;
+      document.getElementById('gameMin').value = e.minutes;
+      gameMinTouched = true;
+    } else {
+      document.getElementById('learnMin').value = e.minutes;
+    }
+  } else {
+    document.getElementById('engMin').value = e.minutes;
+  }
+  document.getElementById(form+'Date').value = e.date;
+  document.getElementById(form+'Note').value = e.note || '';
+  showEditing(form, true);
+  document.getElementById(form+'Form').scrollIntoView({ behavior:'smooth', block:'start' });
+}
+function endEdit(){
+  if(!editing) return;
+  const { form } = editing;
+  editing = null;
+  clearForm(form);
+  document.getElementById(form+'Date').value = todayStr();
+  showEditing(form, false);
+}
+document.getElementById('cancelChess').addEventListener('click', endEdit);
+document.getElementById('cancelEng').addEventListener('click', endEdit);
+
+// Novi unos dodaje, a unos koji se uređuje zamjenjuje na istom mjestu.
+function storeEntry(form, data, addedMsg){
+  const isEdit = editing && editing.form === form;
+  const i = isEdit ? state.entries.findIndex(e=>e.id === editing.id) : -1;
+  if(i >= 0) state.entries[i] = { id:state.entries[i].id, ts:state.entries[i].ts, ...data, upd:Date.now() };
+  else state.entries.push({ id:uid(), ts:Date.now(), ...data });
+  if(isEdit) endEdit(); else clearForm(form);
+  saveData();
+  renderAfterChange();
+  showToast(isEdit ? 'Izmjene spremljene.' : addedMsg);
+}
+
 document.getElementById('addChess').addEventListener('click', ()=>{
-  const mode = segValue('chessMode','mode');
   const date = document.getElementById('chessDate').value || todayStr();
   const note = document.getElementById('chessNote').value.trim();
-  if(mode === 'partija'){
+  if(segValue('chessMode','mode') === 'partija'){
     const games = parseInt(document.getElementById('gameCount').value);
     const minutes = parseFloat(document.getElementById('gameMin').value);
     if(!games || games < 1){ showToast('Unesi broj partija.'); return; }
     if(!minutes || minutes <= 0){ showToast('Unesi trajanje u minutama.'); return; }
-    state.entries.push({ id:uid(), ts:Date.now(), date, cat:'sah', type:'partija', format:segValue('gameFormat','format'), games, minutes, note });
-    document.getElementById('gameCount').value = 1;
-    gameMinTouched = false;
-    suggestGameMin();
-    showToast(games === 1 ? 'Partija dodana.' : `Dodano: ${games} ${gamesWord(games)}.`);
+    storeEntry('chess', { date, cat:'sah', type:'partija', format:segValue('gameFormat','format'), games, minutes, note },
+      games === 1 ? 'Partija dodana.' : `Dodano: ${games} ${gamesWord(games)}.`);
   } else {
     const minutes = parseFloat(document.getElementById('learnMin').value);
     if(!minutes || minutes <= 0){ showToast('Unesi trajanje učenja u minutama.'); return; }
-    state.entries.push({ id:uid(), ts:Date.now(), date, cat:'sah', type:'ucenje', minutes, note });
-    document.getElementById('learnMin').value = '';
-    showToast('Učenje dodano.');
+    storeEntry('chess', { date, cat:'sah', type:'ucenje', minutes, note }, 'Učenje dodano.');
   }
-  document.getElementById('chessNote').value = '';
-  saveData();
-  renderAfterChange();
 });
 
 document.getElementById('addEng').addEventListener('click', ()=>{
   const minutes = parseFloat(document.getElementById('engMin').value);
   const date = document.getElementById('engDate').value || todayStr();
   if(!minutes || minutes <= 0){ showToast('Unesi trajanje razgovora u minutama.'); return; }
-  state.entries.push({ id:uid(), ts:Date.now(), date, cat:'engleski', type:'engleski', minutes, note:document.getElementById('engNote').value.trim() });
-  saveData();
-  document.getElementById('engMin').value = '';
-  document.getElementById('engNote').value = '';
-  renderAfterChange();
-  showToast('Razgovor dodan.');
+  storeEntry('eng', { date, cat:'engleski', type:'engleski', minutes, note:document.getElementById('engNote').value.trim() }, 'Razgovor dodan.');
 });
 
 function deleteEntry(id){
+  if(editing && editing.id === id) endEdit();
   state.entries = state.entries.filter(e=>e.id !== id);
   saveData();
   renderAfterChange();
@@ -784,10 +905,11 @@ function entryLine(e, withDate){
   const dateTag = withDate ? `<span class="tag">${fmtAxisDate(e.date)}</span> ` : '';
   return `<div class="rline">
     <span>${dateTag}<span class="cat-dot" style="background:${entryColor(e)}"></span>${entryLabel(e)}${e.note ? ` <span class="tag">(${escapeHtml(e.note)})</span>` : ''}</span>
-    <span>${fmtDur(e.minutes)} <button class="icon-btn" data-del="${e.id}" title="Obriši">✕</button></span>
+    <span>${fmtDur(e.minutes)} <button class="icon-btn" data-edit="${e.id}" title="Uredi" aria-label="Uredi">✎</button><button class="icon-btn" data-del="${e.id}" title="Obriši" aria-label="Obriši">✕</button></span>
   </div>`;
 }
-function bindDeletes(root){
+function bindEntryActions(root){
+  root.querySelectorAll('[data-edit]').forEach(btn=>btn.addEventListener('click', ()=>startEdit(btn.dataset.edit)));
   root.querySelectorAll('[data-del]').forEach(btn=>{
     btn.addEventListener('click', ()=>{
       if(confirm('Obrisati ovaj unos?')) deleteEntry(btn.dataset.del);
@@ -801,7 +923,7 @@ function renderRecent(){
   box.innerHTML = recent.length
     ? recent.map(e=>entryLine(e, true)).join('')
     : '<p class="empty-note">Još nema unosa. Dodaj prvu partiju, učenje ili razgovor iznad.</p>';
-  bindDeletes(box);
+  bindEntryActions(box);
 }
 
 /* ============ POSTAVKE ============ */
@@ -894,7 +1016,7 @@ function renderDayReceipt(iso){
     ${dayE.length ? dayE.map(e=>entryLine(e, false)).join('') : '<p class="empty-note">Nema unosa za ovaj dan.</p>'}
     ${dayE.length ? `<div class="rline total"><span>Šah ${fmtDur(chessMin)} · engleski ${fmtDur(engMin)}</span><span>${fmtDur(chessMin+engMin)}</span></div>` : ''}
   `;
-  bindDeletes(panel);
+  bindEntryActions(panel);
 }
 
 /* ============ STATISTIKA ============ */
@@ -1075,11 +1197,12 @@ function downloadBlob(content, filename, type){
   a.href = url; a.download = filename;
   document.body.appendChild(a); a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(()=>URL.revokeObjectURL(url), 60000); // Safari datoteku čita tek nakon klika
 }
 
 document.getElementById('exportJson').addEventListener('click', ()=>{
   downloadBlob(JSON.stringify(state, null, 2), `sah-engleski-backup-${todayStr()}.json`, 'application/json');
+  writeBackupInfo({ at: Date.now(), snooze: 0 });
   showToast('JSON izvezen.');
 });
 
@@ -1097,6 +1220,82 @@ document.getElementById('exportCsv').addEventListener('click', ()=>{
   showToast('CSV izvezen.');
 });
 
+document.getElementById('clearAll').addEventListener('click', ()=>{
+  if(!confirm('Sigurno želiš trajno obrisati sve podatke iz ovog preglednika? Ova radnja se ne može poništiti.')) return;
+  state = emptyState();
+  saveData();
+  selectedDate = null;
+  document.getElementById('dayReceipt').style.display = 'none';
+  endEdit();
+  refreshAll();
+  showToast('Svi podaci su obrisani.');
+});
+
+/* ============ BACKUP, UVOZ I USKLAĐIVANJE KARTICA (isti blok u sve tri aplikacije) ============ */
+const BACKUP_EVERY_DAYS = 30;
+
+function readBackupInfo(){
+  try{ return JSON.parse(localStorage.getItem(BACKUP_KEY)) || {}; }catch(e){ return {}; }
+}
+function writeBackupInfo(info){
+  try{ localStorage.setItem(BACKUP_KEY, JSON.stringify({ ...readBackupInfo(), ...info })); }catch(e){ console.warn(e); }
+  renderBackup();
+}
+function renderBackup(){
+  const { at, snooze } = readBackupInfo();
+  const days = at ? Math.max(0, Math.floor((Date.now() - at) / 864e5)) : null;
+  const ago = days === 0 ? 'danas' : `prije ${days} ${days % 10 === 1 && days % 100 !== 11 ? 'dan' : 'dana'}`;
+  document.getElementById('backupInfo').textContent = at
+    ? `Zadnji backup s ovog uređaja: ${fmtDateHr(isoDate(new Date(at)))} (${ago}).`
+    : 'S ovog uređaja još nije napravljen backup.';
+  const due = entryCount(state) >= 10 && (days === null || days >= BACKUP_EVERY_DAYS) && !(snooze > Date.now());
+  document.getElementById('backupReminder').hidden = !due;
+  document.getElementById('backupReminderText').textContent = at
+    ? `Zadnji backup je napravljen ${ago}. Podaci postoje samo na ovom uređaju.`
+    : 'Još nemaš backup, a podaci postoje samo na ovom uređaju.';
+  document.getElementById('corruptBox').hidden = corruptKeys().length === 0;
+}
+document.getElementById('backupNow').addEventListener('click', ()=>document.getElementById('exportJson').click());
+document.getElementById('backupLater').addEventListener('click', ()=>writeBackupInfo({ snooze: Date.now() + 7*864e5 }));
+document.getElementById('corruptSave').addEventListener('click', ()=>{
+  corruptKeys().forEach(k=>downloadBlob(localStorage.getItem(k), `${k}.txt`, 'text/plain;charset=utf-8'));
+});
+document.getElementById('corruptDrop').addEventListener('click', ()=>{
+  if(!confirm('Trajno ukloniti kopiju oštećenog zapisa? Prvo je preuzmi ako ti još treba.')) return;
+  corruptKeys().forEach(k=>localStorage.removeItem(k));
+  renderBackup();
+});
+
+/* Spaja popise: od zapisa s istim ključem ostaje onaj s novijom izmjenom (upd), a kad su jednaki, postojeći. */
+function mergeLists(mine, theirs, ...keys){
+  return keys.reduce((list, keyOf)=>{
+    const map = new Map();
+    list.forEach(x=>{
+      const k = keyOf(x) ?? x; // bez ključa: zapis se ne spaja ni s čim
+      const cur = map.get(k);
+      if(!cur || (x.upd || 0) > (cur.upd || 0)) map.set(k, x);
+    });
+    return [...map.values()];
+  }, [...mine, ...theirs]);
+}
+// Postavke: vrijede postojeće, a iz datoteke se popunjavaju samo one koje ovdje nisu postavljene.
+function mergeSettings(mine, theirs){
+  return { ...theirs, ...Object.fromEntries(Object.entries(mine).filter(([,v])=>v !== null && v !== undefined)) };
+}
+
+let pendingImport = null;
+function closeImport(){
+  pendingImport = null;
+  document.getElementById('importChoice').hidden = true;
+}
+function applyImport(next, msg){
+  state = next;
+  closeImport();
+  endEdit();
+  saveData();
+  refreshAll();
+  showToast(msg);
+}
 document.getElementById('importFile').addEventListener('change', (e)=>{
   const file = e.target.files[0];
   if(!file) return;
@@ -1104,36 +1303,73 @@ document.getElementById('importFile').addEventListener('change', (e)=>{
   reader.onload = ()=>{
     try{
       const parsed = JSON.parse(reader.result);
-      if(!Array.isArray(parsed.entries)){ showToast('Datoteka ne izgleda kao valjan backup.'); return; }
-      state = normalize(parsed);
-      saveData();
-      fillSettings(); suggestGameMin();
-      renderAfterChange();
-      showToast('Backup uspješno uvezen.');
+      if(!isBackup(parsed)){ showToast('Datoteka ne izgleda kao backup ovog dnevnika.'); return; }
+      const incoming = normalize(parsed);
+      if(!entryCount(state)){ applyImport(incoming, `Backup uvezen (broj unosa: ${entryCount(incoming)}).`); return; }
+      pendingImport = incoming;
+      document.getElementById('importText').textContent =
+        `Broj unosa u datoteci: ${entryCount(incoming)}, u ovom pregledniku: ${entryCount(state)}. ` +
+        '„Spoji” dodaje ono što ovdje nedostaje i zadržava postojeće (unosi koje si ovdje obrisao, a u datoteci su, vraćaju se). „Zamijeni” briše sve ovdje i ostavlja samo podatke iz datoteke.';
+      document.getElementById('importChoice').hidden = false;
+      document.getElementById('importChoice').scrollIntoView({ behavior:'smooth', block:'nearest' });
     }catch(err){
+      console.warn(err);
       showToast('Greška pri čitanju datoteke.');
     }
   };
   reader.readAsText(file);
   e.target.value = '';
 });
-
-document.getElementById('clearAll').addEventListener('click', ()=>{
-  if(!confirm('Sigurno želiš trajno obrisati sve podatke iz ovog preglednika? Ova radnja se ne može poništiti.')) return;
-  state = emptyState();
-  saveData();
-  selectedDate = null;
-  document.getElementById('dayReceipt').style.display = 'none';
-  fillSettings(); suggestGameMin();
-  renderAfterChange();
-  showToast('Svi podaci su obrisani.');
+document.getElementById('importMerge').addEventListener('click', ()=>{
+  if(!pendingImport) return;
+  const before = entryCount(state);
+  const next = mergeState(state, pendingImport);
+  applyImport(next, `Podaci spojeni (novih unosa: ${entryCount(next) - before}).`);
 });
+document.getElementById('importReplace').addEventListener('click', ()=>{
+  if(pendingImport) applyImport(pendingImport, `Backup uvezen (broj unosa: ${entryCount(pendingImport)}).`);
+});
+document.getElementById('importCancel').addEventListener('click', closeImport);
+
+/* Druga kartica ili prozor istog dnevnika je nešto spremio: preuzmi to umjesto da se prepiše. */
+function syncFromStorage(){
+  if(localStorage.getItem(LS_KEY) === lastRaw) return;
+  state = loadData();
+  refreshAll();
+}
+window.addEventListener('storage', e=>{
+  if(e.key === LS_KEY || e.key === null) syncFromStorage();
+  else if(e.key === BACKUP_KEY) renderBackup();
+});
+/* Ako aplikacija ostane otvorena preko ponoći, datumi u formama se pomaknu na novi dan. */
+let lastToday = todayStr();
+document.addEventListener('visibilitychange', ()=>{
+  if(document.visibilityState !== 'visible') return;
+  syncFromStorage();
+  const t = todayStr();
+  if(t === lastToday) return;
+  if(!isEditing()) DATE_FIELDS.forEach(id=>{
+    const el = document.getElementById(id);
+    if(el.value === lastToday) el.value = t;
+  });
+  lastToday = t;
+  refreshAll();
+});
+/* Zamoli preglednik da ne briše podatke kad mu ponestane mjesta. */
+if(navigator.storage && navigator.storage.persist && entryCount(state)){
+  navigator.storage.persisted().then(ok=>ok || navigator.storage.persist()).catch(()=>{});
+}
 
 /* ============ INIT ============ */
+function refreshAll(){
+  fillSettings();
+  suggestGameMin();
+  renderAfterChange();
+  renderBackup();
+  if(document.getElementById('tab-statistika').classList.contains('active')) renderStats();
+}
 document.getElementById('appVersion').textContent = `Verzija ${APP_VERSION}`;
-fillSettings();
-suggestGameMin();
-renderAfterChange();
+refreshAll();
 
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW registracija nije uspjela', e));

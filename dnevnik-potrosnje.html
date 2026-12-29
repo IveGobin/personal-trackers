@@ -349,6 +349,25 @@
     .export-actions .btn{flex:1 1 100%;text-align:center;}
     .toast-msg{bottom:calc(84px + env(safe-area-inset-bottom));max-width:calc(100% - 32px);text-align:center;}
   }
+  .check-row{display:flex;align-items:center;gap:10px;min-height:44px;margin-top:6px;font-size:13.5px;cursor:pointer;}
+  .check-row input{width:18px;height:18px;margin:0;accent-color:var(--teal);}
+  details.cat-budgets{flex:1 1 100%;}
+  details.cat-budgets summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-size:13.5px;font-weight:600;}
+  details.cat-budgets summary::before{content:'▸';margin-right:8px;}
+  details.cat-budgets[open] summary::before{content:'▾';}
+  .cat-budget-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;}
+  .cbar-note{font-size:12px;color:var(--ink-soft);margin-top:4px;}
+  .cbar-note.over{color:var(--brick);font-weight:600;}
+
+  /* Obavijesti (backup, uvoz) i uređivanje unosa */
+  .notice{padding:14px;margin:0 0 18px;border:1px dashed var(--line-strong);border-radius:10px;background:var(--paper-inv);font-size:13.5px;line-height:1.45;}
+  .notice p{margin:0 0 10px;}
+  .notice .acts{display:flex;gap:8px;flex-wrap:wrap;}
+  [hidden]{display:none !important;}
+  fieldset.form-card.editing{border-color:var(--ink-soft);box-shadow:0 0 0 2px rgba(34,37,29,.12);}
+  .receipt .rline > span:first-child{min-width:0;overflow-wrap:anywhere;}
+  .receipt .rline > span:last-child{white-space:nowrap;}
+  @media (max-width:720px){ button.icon-btn{min-height:44px;} }
 </style>
 </head>
 <body>
@@ -370,6 +389,13 @@
 
     <!-- ===================== UNOS ===================== -->
     <section class="tabpanel active" id="tab-unos">
+      <div class="notice" id="backupReminder" hidden>
+        <p id="backupReminderText"></p>
+        <div class="acts">
+          <button class="btn" id="backupNow" type="button">Izvezi backup</button>
+          <button class="btn ghost" id="backupLater" type="button">Podsjeti za 7 dana</button>
+        </div>
+      </div>
       <div class="grid-2">
         <fieldset class="form-card" id="entryCard">
           <legend id="formLegend">Novi unos</legend>
@@ -396,6 +422,7 @@
             <input type="text" id="fNote" autocomplete="off" placeholder="npr. ručak s ekipom #ljeto2026">
           </div>
           <div class="chips" id="tagChips"></div>
+          <label class="check-row" id="repeatRow"><input type="checkbox" id="fRepeat"> Ponavljaj svaki mjesec na taj dan</label>
           <div class="form-actions">
             <button class="btn spend-btn" id="saveEntry" type="button">Dodaj trošak</button>
             <button class="btn ghost" id="cancelEdit" type="button" style="display:none;">Odustani</button>
@@ -436,12 +463,18 @@
 
       <div class="receipt" id="monthList"></div>
 
+      <div class="receipt" id="recurringBox" style="margin-top:20px;" hidden></div>
+
       <h3 class="sub-title">Postavke</h3>
       <div class="settings-row">
         <div class="field" style="flex:1 1 200px;">
           <label for="setBudget">Mjesečni budžet za troškove (€)</label>
           <input type="text" id="setBudget" inputmode="decimal" autocomplete="off" placeholder="npr. 1200">
         </div>
+        <details class="cat-budgets">
+          <summary>Budžet po kategorijama (opcionalno)</summary>
+          <div class="cat-budget-grid" id="catBudgetGrid"></div>
+        </details>
         <div class="field" style="flex:0 1 auto;">
           <button class="btn ghost" id="saveSettings" type="button">Spremi budžet</button>
         </div>
@@ -524,6 +557,23 @@
         </label>
       </div>
 
+      <p class="section-hint" id="backupInfo"></p>
+      <div class="notice" id="importChoice" hidden>
+        <p id="importText"></p>
+        <div class="acts">
+          <button class="btn" id="importMerge" type="button">Spoji</button>
+          <button class="btn brick-btn" id="importReplace" type="button">Zamijeni</button>
+          <button class="btn ghost" id="importCancel" type="button">Odustani</button>
+        </div>
+      </div>
+      <div class="notice" id="corruptBox" hidden>
+        <p>Pronađen je zapis koji se nije mogao pročitati. Njegova kopija je sačuvana na ovom uređaju.</p>
+        <div class="acts">
+          <button class="btn" id="corruptSave" type="button">Preuzmi kopiju</button>
+          <button class="btn ghost" id="corruptDrop" type="button">Ukloni kopiju</button>
+        </div>
+      </div>
+
       <div class="danger-zone">
         <h3>Opasna zona</h3>
         <p style="margin:0 0 10px;font-size:13.5px;color:var(--ink-soft);">Ovo trajno briše sve troškove, prihode i postavke iz ovog preglednika.</p>
@@ -540,7 +590,7 @@
 
 <script>
 /* Verzija aplikacije: povećaj kod svake izmjene (vidi CLAUDE.md). */
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 document.getElementById('appVersion').textContent = `Verzija ${APP_VERSION}`;
 
 /* ============ KATEGORIJE ============ */
@@ -580,11 +630,14 @@ function catOf(e){
 
 /* ============ DATA LAYER ============
    Iznosi se spremaju u centima (cijeli broj) da nema grešaka zaokruživanja.
-   entries: [{ id, date:'YYYY-MM-DD', kind:'trosak'|'prihod', cents, cat, note }]
-   settings: { budget: centi | null } */
+   entries: [{ id, date:'YYYY-MM-DD', kind:'trosak'|'prihod', cents, cat, note, upd? }]
+   recurring: [{ id, day, kind, cents, cat, note, done:'YYYY-MM', upd? }] - done je zadnji mjesec za koji je unos dodan
+   settings: { budget: centi | null, catBudgets: { kategorija: centi } } */
 const LS_KEY = 'money_diary_v1';
+const BACKUP_KEY = LS_KEY + '_backup';      // { at, snooze } u ms; odvojeno od podataka dnevnika
+const BAD_PREFIX = LS_KEY + '_osteceno_';   // kopije zapisa koji se nisu mogli pročitati
 
-function emptyState(){ return { entries:[], settings:{ budget:null } }; }
+function emptyState(){ return { entries:[], recurring:[], settings:{ budget:null, catBudgets:{} } }; }
 function normalize(s){
   if(!s || typeof s !== 'object') s = {};
   if(!Array.isArray(s.entries)) s.entries = [];
@@ -597,21 +650,61 @@ function normalize(s){
     kind: e.kind === 'prihod' ? 'prihod' : 'trosak',
     cents: Math.round(e.cents),
     cat: e.cat,
-    note: typeof e.note === 'string' ? e.note : ''
+    note: typeof e.note === 'string' ? e.note : '',
+    ...(Number.isFinite(e.upd) ? { upd:e.upd } : {})
   }));
+  s.recurring = (Array.isArray(s.recurring) ? s.recurring : []).filter(r =>
+    r && r.id && Number.isInteger(r.day) && r.day >= 1 && r.day <= 31 &&
+    Number.isFinite(r.cents) && r.cents > 0 && /^\d{4}-(0[1-9]|1[0-2])$/.test(r.done));
   if(!s.settings || typeof s.settings !== 'object') s.settings = {};
   if(!Number.isFinite(s.settings.budget) || s.settings.budget <= 0) s.settings.budget = null;
+  if(!s.settings.catBudgets || typeof s.settings.catBudgets !== 'object') s.settings.catBudgets = {};
   return s;
 }
-function loadData(){
+let lastRaw = null; // zadnji zapis koji je ova kartica pročitala ili spremila
+
+// Nečitljiv zapis sačuvaj pod drugim ključem, da ga prvi novi unos ne prepiše.
+function keepCorrupt(raw){
   try{
-    const raw = localStorage.getItem(LS_KEY);
+    if(corruptKeys().some(k=>localStorage.getItem(k) === raw)) return;
+    localStorage.setItem(BAD_PREFIX + Date.now(), raw);
+    alert('Spremljeni podaci su oštećeni i ne mogu se pročitati. Sačuvana je njihova kopija: možeš je preuzeti u tabu Izvoz.');
+  }catch(e){ console.warn('Kopija oštećenog zapisa nije spremljena', e); }
+}
+function corruptKeys(){ return Object.keys(localStorage).filter(k=>k.startsWith(BAD_PREFIX)); }
+function loadData(){
+  let raw = null;
+  try{
+    raw = localStorage.getItem(LS_KEY);
+    lastRaw = raw;
     if(raw) return normalize(JSON.parse(raw));
-  }catch(e){ console.warn('Greška pri čitanju localStorage', e); }
+  }catch(e){
+    console.warn('Greška pri čitanju localStorage', e);
+    if(raw) keepCorrupt(raw);
+  }
   return emptyState();
 }
 function saveData(){
-  localStorage.setItem(LS_KEY, JSON.stringify(state));
+  const raw = JSON.stringify(state);
+  try{
+    localStorage.setItem(LS_KEY, raw);
+    lastRaw = raw;
+  }catch(e){
+    alert('Spremanje nije uspjelo: preglednik nema mjesta ili ne dopušta pohranu. Odmah izvezi backup u tabu Izvoz.');
+  }
+  renderBackup();
+}
+// Backup dnevnika šaha također ima "entries", ali bez iznosa.
+function isBackup(p){ return !!p && Array.isArray(p.entries) && p.entries.every(e=>e && 'cents' in e); }
+function entryCount(s){ return s.entries.length; }
+function mergeState(mine, theirs){
+  const recurring = mergeLists(mine.recurring, theirs.recurring, r=>r.id).map(r=>{
+    const done = [...mine.recurring, ...theirs.recurring].filter(x=>x.id === r.id).map(x=>x.done).sort().pop();
+    return { ...r, done };
+  });
+  const settings = mergeSettings(mine.settings, theirs.settings);
+  settings.catBudgets = { ...theirs.settings.catBudgets, ...mine.settings.catBudgets };
+  return normalize({ entries: mergeLists(mine.entries, theirs.entries, e=>e.id), recurring, settings });
 }
 let state = loadData();
 
@@ -641,11 +734,14 @@ function eur0(cents){ return EUR0.format(Math.round(cents/100)); }
 // Kratki prikaz bez decimala ako je iznos cijeli broj eura
 function eurShort(cents){ return cents % 100 === 0 ? eur0(cents) : eur(cents); }
 
-/* "12,50", "12.50", "1.234,50", "1 234,5" -> centi; null ako nije valjano */
+/* "12,50", "12.50", "1.234", "1.234,50", "1,234.50", "1 234,5" -> centi; null ako nije valjano.
+   Kad su tu i točka i zarez, zadnji od njih odvaja decimale; "1.234" su tisuće (hrvatski zapis). */
 function parseAmount(str){
   let s = String(str || '').trim().replace(/\s|€/g, '');
   if(!s) return null;
-  if(s.includes(',') && s.includes('.')) s = s.replace(/\./g, '').replace(',', '.');
+  if(s.includes(',') && s.includes('.')) s = s.lastIndexOf(',') > s.lastIndexOf('.')
+    ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  else if(/^[1-9]\d{0,2}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
   else s = s.replace(',', '.');
   if(!/^\d*\.?\d*$/.test(s)) return null;
   const n = parseFloat(s);
@@ -675,7 +771,7 @@ function sortDesc(list){
 function escapeHtml(str){
   const div = document.createElement('div');
   div.textContent = str;
-  return div.innerHTML;
+  return div.innerHTML.replace(/"/g, '&quot;');
 }
 
 function showToast(msg){
@@ -734,15 +830,23 @@ let formKind = 'trosak';
 let formCat = null;
 let editingId = null;
 let showAllMonth = false;
-let lastToday = todayStr();
+const DATE_FIELDS = ['fDate'];
+function isEditing(){ return !!editingId; }
+function endEdit(){ if(editingId){ resetForm(); fDate.value = todayStr(); } }
 
 const fAmount = document.getElementById('fAmount');
 const fDate = document.getElementById('fDate');
 const fNote = document.getElementById('fNote');
-fDate.value = lastToday;
+fDate.value = todayStr();
 
-function renderCatGrid(){
+// Kod uređivanja starog unosa ponudi i njegovu ukinutu kategoriju, da je ne mora mijenjati.
+function formCats(){
   const cats = formKind === 'prihod' ? INC_CATS : EXP_CATS;
+  const old = editingId && state.entries.find(e=>e.id === editingId);
+  return old && old.kind === formKind ? [...cats, ...RETIRED_CATS.filter(c=>c.id === old.cat)] : cats;
+}
+function renderCatGrid(){
+  const cats = formCats();
   document.getElementById('catGrid').innerHTML = cats.map(c=>
     `<button type="button" class="cat-btn${c.id===formCat?' active':''}" data-cat="${c.id}" title="${escapeHtml(c.label)}"><span class="em">${c.icon}</span>${escapeHtml(c.short)}</button>`
   ).join('');
@@ -757,7 +861,7 @@ document.getElementById('catGrid').addEventListener('click', (e)=>{
 function setKind(kind){
   formKind = kind;
   document.querySelectorAll('#kindSeg button').forEach(b=>b.classList.toggle('active', b.dataset.kind===kind));
-  const cats = kind === 'prihod' ? INC_CATS : EXP_CATS;
+  const cats = formCats();
   if(!cats.some(c=>c.id===formCat)) formCat = kind === 'prihod' ? 'placa' : null;
   renderCatGrid();
   updateSaveButton();
@@ -780,7 +884,9 @@ function resetForm(){
   document.getElementById('formLegend').textContent = 'Novi unos';
   document.getElementById('entryCard').classList.remove('editing');
   document.getElementById('cancelEdit').style.display = 'none';
-  updateSaveButton();
+  document.getElementById('repeatRow').hidden = false;
+  document.getElementById('fRepeat').checked = false;
+  setKind(formKind);
 }
 
 function startEdit(id){
@@ -796,6 +902,7 @@ function startEdit(id){
   document.getElementById('formLegend').textContent = 'Uredi unos';
   document.getElementById('entryCard').classList.add('editing');
   document.getElementById('cancelEdit').style.display = '';
+  document.getElementById('repeatRow').hidden = true;
   updateSaveButton();
   document.getElementById('entryCard').scrollIntoView({ behavior:'smooth', block:'start' });
 }
@@ -813,13 +920,25 @@ document.getElementById('saveEntry').addEventListener('click', ()=>{
   let msg;
   if(editingId){
     const e = state.entries.find(x=>x.id===editingId);
-    if(e) Object.assign(e, data);
+    if(e) Object.assign(e, data, { upd:Date.now() });
+    else state.entries.push({ id:uid(), ...data }); // u međuvremenu obrisan u drugoj kartici
     msg = 'Izmjene spremljene.';
     resetForm();
     fDate.value = todayStr();
   } else {
-    state.entries.push({ id:uid(), ...data });
+    const repeat = document.getElementById('fRepeat');
     msg = `${formKind==='prihod'?'Prihod':'Trošak'} ${eur(cents)} dodan.`;
+    if(repeat.checked){
+      const { date:_, ...rest } = data;
+      const r = { id:uid(), day:parseInt(date.slice(8,10)), ...rest, done:date.slice(0,7) };
+      state.recurring.push(r);
+      state.entries.push({ id:recurringEntryId(r, r.done), ...data });
+      applyRecurring();
+      msg = `${formKind==='prihod'?'Prihod':'Trošak'} ${eur(cents)} dodan, ponavlja se ${r.day}. u mjesecu.`;
+      repeat.checked = false;
+    } else {
+      state.entries.push({ id:uid(), ...data });
+    }
     fAmount.value = '';
     fNote.value = '';
   }
@@ -830,16 +949,67 @@ document.getElementById('saveEntry').addEventListener('click', ()=>{
 fAmount.addEventListener('keydown', e=>{ if(e.key === 'Enter') document.getElementById('saveEntry').click(); });
 fNote.addEventListener('keydown', e=>{ if(e.key === 'Enter') document.getElementById('saveEntry').click(); });
 
-/* Ako aplikacija ostane otvorena preko ponoći, datum se pomakne na novi dan */
-document.addEventListener('visibilitychange', ()=>{
-  if(document.visibilityState !== 'visible') return;
-  const t = todayStr();
-  if(t !== lastToday){
-    if(!editingId && fDate.value === lastToday) fDate.value = t;
-    lastToday = t;
-    renderAll();
-  }
-});
+/* ============ PONAVLJAJUĆI UNOSI ============ */
+// Id ovisi o pravilu i mjesecu, pa se isti unos ne udvostruči kad se spoje podaci s dva uređaja.
+function recurringEntryId(r, month){ return `r-${r.id}-${month}`; }
+
+/* Dodaje unose čiji je dan stigao (i propuštene mjesece); vraća broj dodanih. Obrisani se ne vraćaju. */
+function applyRecurring(){
+  const today = todayStr();
+  let added = 0;
+  state.recurring.forEach(r=>{
+    let [y, m] = r.done.split('-').map(Number); // m = 1–12, što je ujedno 0-indeksiran sljedeći mjesec
+    for(;;){
+      if(m === 12){ m = 0; y++; }
+      const key = monthKey(y, m);
+      const date = `${key}-${String(Math.min(r.day, daysInMonth(y, m))).padStart(2,'0')}`;
+      if(date > today) break;
+      const id = recurringEntryId(r, key);
+      if(!state.entries.some(e=>e.id === id)){
+        state.entries.push({ id, date, kind:r.kind, cents:r.cents, cat:r.cat, note:r.note || '' });
+        added++;
+      }
+      r.done = key;
+      m++;
+    }
+  });
+  return added;
+}
+function runRecurring(){
+  const before = JSON.stringify(state.recurring);
+  const added = applyRecurring();
+  if(JSON.stringify(state.recurring) !== before) saveData();
+  if(added) showToast(`Dodani ponavljajući unosi: ${added}.`);
+}
+
+function renderRecurring(){
+  const box = document.getElementById('recurringBox');
+  box.hidden = !state.recurring.length;
+  box.innerHTML = '<h4><span>Ponavlja se svaki mjesec</span></h4>' +
+    [...state.recurring].sort((a,b)=>a.day-b.day).map(r=>{
+      const c = catOf(r);
+      return `<div class="rline">
+        <span>${c.icon} ${escapeHtml(r.note || c.label)} <span class="tag">· ${r.day}. u mjesecu</span></span>
+        <span>${r.kind === 'prihod' ? `<span class="inc">+${eur(r.cents)}</span>` : eur(r.cents)} <button class="icon-btn edit" data-redit="${escapeHtml(r.id)}" title="Promijeni iznos" aria-label="Promijeni iznos">✎</button><button class="icon-btn" data-rdel="${escapeHtml(r.id)}" title="Prestani ponavljati" aria-label="Prestani ponavljati">✕</button></span>
+      </div>`;
+    }).join('');
+  box.querySelectorAll('[data-redit]').forEach(btn=>btn.addEventListener('click', ()=>{
+    const r = state.recurring.find(x=>x.id === btn.dataset.redit);
+    const raw = r && prompt('Novi mjesečni iznos (€), vrijedi za buduće unose:', centsToInput(r.cents));
+    if(!raw) return;
+    const cents = parseAmount(raw);
+    if(!cents){ showToast('Upiši valjan iznos, npr. 12,50.'); return; }
+    Object.assign(r, { cents, upd:Date.now() });
+    saveData(); renderRecurring();
+    showToast('Iznos promijenjen.');
+  }));
+  box.querySelectorAll('[data-rdel]').forEach(btn=>btn.addEventListener('click', ()=>{
+    if(!confirm('Prestati ponavljati ovaj unos? Već dodani unosi ostaju.')) return;
+    state.recurring = state.recurring.filter(x=>x.id !== btn.dataset.rdel);
+    saveData(); renderRecurring();
+    showToast('Ponavljanje je zaustavljeno.');
+  }));
+}
 
 /* Brzi odabir nedavnih oznaka */
 function renderTagChips(){
@@ -862,15 +1032,29 @@ document.getElementById('tagChips').addEventListener('click', (e)=>{
 /* Postavke */
 function fillSettings(){
   document.getElementById('setBudget').value = state.settings.budget ? centsToInput(state.settings.budget) : '';
+  const cb = state.settings.catBudgets;
+  document.getElementById('catBudgetGrid').innerHTML = EXP_CATS.map(c=>`<div class="field">
+    <label for="cb-${c.id}">${c.icon} ${escapeHtml(c.short)}</label>
+    <input type="text" id="cb-${c.id}" inputmode="decimal" autocomplete="off" placeholder="—" value="${cb[c.id] ? centsToInput(cb[c.id]) : ''}">
+  </div>`).join('');
 }
 document.getElementById('saveSettings').addEventListener('click', ()=>{
   const raw = document.getElementById('setBudget').value.trim();
   const cents = raw ? parseAmount(raw) : null;
   if(raw && !cents){ showToast('Upiši valjan iznos budžeta.'); return; }
+  const catBudgets = {};
+  for(const c of EXP_CATS){
+    const v = document.getElementById('cb-'+c.id).value.trim();
+    if(!v) continue;
+    const n = parseAmount(v);
+    if(!n){ showToast(`Upiši valjan iznos za kategoriju ${c.short}.`); return; }
+    catBudgets[c.id] = n;
+  }
   state.settings.budget = cents;
+  state.settings.catBudgets = catBudgets;
   saveData();
   renderAll();
-  showToast(cents ? `Budžet postavljen: ${eur(cents)} mjesečno.` : 'Budžet uklonjen.');
+  showToast(cents ? `Budžet postavljen: ${eur(cents)} mjesečno.` : 'Postavke budžeta spremljene.');
 });
 
 /* ============ TEGLICA ============ */
@@ -881,7 +1065,7 @@ const coins = Array.from({ length:7 }, (_, i) => ({
   x: 270 + i*24 + (i%2)*6,
   y: 320 - (i*37 % 240),
   r: 5 + (i*3 % 4),
-  v: 0.25 + (i%3)*0.12
+  v: 0.5 + (i%3)*0.24
 }));
 
 function jarWave(top, amp, ph){
@@ -891,6 +1075,50 @@ function jarWave(top, amp, ph){
   }
   d += ` L${JAR.X1},${JAR.YB} L${JAR.X0},${JAR.YB} Z`;
   return d;
+}
+
+/* Animacija traje dok se razina ne smiri i još par sekundi, pa stane da ne troši bateriju. */
+const JAR_ANIM_MS = 8000;
+const JAR_FRAME_MS = 28; // ~30 sličica u sekundi, neovisno o osvježavanju ekrana
+let jarRunning = false, jarUntil = 0, jarLast = 0;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+function startJar(){
+  if(reducedMotion.matches){ jarCur = jarTgt; drawJar(); return; }
+  jarUntil = performance.now() + JAR_ANIM_MS;
+  if(jarRunning) return;
+  jarRunning = true;
+  requestAnimationFrame(jarFrame);
+}
+function jarFrame(now){
+  if(!document.getElementById('tab-unos').classList.contains('active')){ jarRunning = false; return; }
+  if(now - jarLast >= JAR_FRAME_MS){
+    jarLast = now;
+    jarT += 0.08;
+    jarCur += (jarTgt - jarCur) * 0.15;
+    drawJar();
+    if(now > jarUntil && Math.abs(jarTgt - jarCur) < 0.001){ jarRunning = false; return; }
+  }
+  requestAnimationFrame(jarFrame);
+}
+function drawJar(){
+  const top = JAR.YB - JAR.H * jarCur;
+  const amp = Math.min(3, jarCur * 60);
+  const f1 = document.getElementById('jarFluid'), f2 = document.getElementById('jarFluid2');
+  f1.setAttribute('d', jarWave(top, amp, jarT));
+  f2.setAttribute('d', jarWave(top + 4, amp, jarT + 1.5));
+  f1.setAttribute('fill', jarColor[0]);
+  f2.setAttribute('fill', jarColor[1]);
+  // Kovanice polako plutaju prema površini i vraćaju se na dno
+  let html = '';
+  if(jarCur > 0.04 && state.settings.budget){
+    for(const c of coins){
+      c.y -= c.v;
+      if(c.y - c.r < top + 6) c.y = JAR.YB - c.r - 2;
+      const wob = Math.sin(jarT + c.x) * 1.5;
+      html += `<ellipse cx="${(c.x + wob).toFixed(1)}" cy="${c.y.toFixed(1)}" rx="${c.r}" ry="${(c.r*0.8).toFixed(1)}" fill="#fff3c4" fill-opacity="0.55" stroke="#9c7420" stroke-opacity="0.45" stroke-width="1"/>`;
+    }
+  }
+  document.getElementById('jarCoins').innerHTML = html;
 }
 
 function renderJar(){
@@ -930,6 +1158,7 @@ function renderJar(){
       document.getElementById('setBudget').value = document.getElementById('jarBudget').value;
       document.getElementById('saveSettings').click();
     });
+    startJar();
     return;
   }
   msg.style.display = 'none';
@@ -938,6 +1167,7 @@ function renderJar(){
   const frac = Math.max(0, Math.min(1, remaining / budget));
   jarTgt = frac;
   jarColor = frac > 0.5 ? ['#e3b448', '#c99a2e'] : frac > 0.2 ? ['#e8984a', '#c97a30'] : ['#d9705a', '#b9503c'];
+  startJar();
 
   let ticks = '';
   for(let i = 0; i <= 4; i++){
@@ -991,33 +1221,6 @@ function renderJar(){
     : `Svaka novčanica je ${eur0(unit)}: svih ${fmtN(total)} je potrošeno.`;
 }
 
-(function jarLoop(){
-  const panel = document.getElementById('tab-unos');
-  if(panel.classList.contains('active') && document.getElementById('jarBody').style.display !== 'none'){
-    jarT += 0.04;
-    jarCur += (jarTgt - jarCur) * 0.08;
-    const top = JAR.YB - JAR.H * jarCur;
-    const amp = Math.min(3, jarCur * 60);
-    const f1 = document.getElementById('jarFluid'), f2 = document.getElementById('jarFluid2');
-    f1.setAttribute('d', jarWave(top, amp, jarT));
-    f2.setAttribute('d', jarWave(top + 4, amp, jarT + 1.5));
-    f1.setAttribute('fill', jarColor[0]);
-    f2.setAttribute('fill', jarColor[1]);
-    // Kovanice polako plutaju prema površini i vraćaju se na dno
-    let html = '';
-    if(jarCur > 0.04 && state.settings.budget){
-      for(const c of coins){
-        c.y -= c.v;
-        if(c.y - c.r < top + 6) c.y = JAR.YB - c.r - 2;
-        const wob = Math.sin(jarT + c.x) * 1.5;
-        html += `<ellipse cx="${(c.x + wob).toFixed(1)}" cy="${c.y.toFixed(1)}" rx="${c.r}" ry="${(c.r*0.8).toFixed(1)}" fill="#fff3c4" fill-opacity="0.55" stroke="#9c7420" stroke-opacity="0.45" stroke-width="1"/>`;
-      }
-    }
-    document.getElementById('jarCoins').innerHTML = html;
-  }
-  requestAnimationFrame(jarLoop);
-})();
-
 /* ============ PREGLED MJESECA NA UNOSU ============ */
 function renderMonthStats(){
   const now = new Date();
@@ -1061,6 +1264,7 @@ function renderUnos(){
   renderJar();
   renderMonthStats();
   renderMonthList();
+  renderRecurring();
   renderTagChips();
 }
 
@@ -1228,14 +1432,19 @@ function renderOverview(){
   // Kategorije: vodoravne trake, sortirano po iznosu
   const byCat = {};
   exp.forEach(e=>{ const id = catOf(e).id; byCat[id] = (byCat[id]||0) + e.cents; });
+  const cb = state.settings.catBudgets;
+  Object.keys(cb).forEach(id=>{ if(CAT_BY_ID[id] && !byCat[id]) byCat[id] = 0; }); // i neiskorišteni budžeti
   const rows = Object.entries(byCat).sort((a,b)=>b[1]-a[1]);
-  const maxCat = rows.length ? rows[0][1] : 1;
+  const maxCat = rows.length && rows[0][1] || 1;
   document.getElementById('catBars').innerHTML = rows.length
     ? rows.map(([id, c])=>{
         const cat = CAT_BY_ID[id];
+        const left = cb[id] ? cb[id] - c : null;
+        const note = left === null ? '' : `<div class="cbar-note${left < 0 ? ' over' : ''}">Budžet ${eurShort(cb[id])}: ${left < 0 ? `prekoračeno ${eur(-left)}` : `ostalo ${eur(left)}`}</div>`;
         return `<div class="cbar">
-          <div class="cbar-head"><span>${cat.icon} ${escapeHtml(cat.label)}</span><span>${eur(c)} <small>${Math.round(c/expSum*100)} %</small></span></div>
-          <div class="cbar-track"><span style="width:${(c/maxCat*100).toFixed(1)}%"></span></div>
+          <div class="cbar-head"><span>${cat.icon} ${escapeHtml(cat.label)}</span><span>${eur(c)} <small>${expSum ? Math.round(c/expSum*100) : 0} %</small></span></div>
+          <div class="cbar-track"><span style="width:${(c/maxCat*100).toFixed(1)}%${left !== null && left < 0 ? ';background:var(--brick)' : ''}"></span></div>
+          ${note}
         </div>`;
       }).join('')
     : `<p class="empty-note">Nema troškova u ovom mjesecu.</p>`;
@@ -1424,12 +1633,13 @@ function downloadBlob(content, filename, type){
   a.href = url; a.download = filename;
   document.body.appendChild(a); a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(()=>URL.revokeObjectURL(url), 60000); // Safari datoteku čita tek nakon klika
 }
 
 document.getElementById('exportJson').addEventListener('click', ()=>{
   const payload = { app:'dnevnik-potrosnje', version:APP_VERSION, exported:new Date().toISOString(), ...state };
   downloadBlob(JSON.stringify(payload, null, 2), `potrosnja-backup-${todayStr()}.json`, 'application/json');
+  writeBackupInfo({ at: Date.now(), snooze: 0 });
   showToast('JSON izvezen.');
 });
 
@@ -1454,33 +1664,6 @@ document.getElementById('exportCsv').addEventListener('click', ()=>{
   showToast('CSV izvezen.');
 });
 
-document.getElementById('importFile').addEventListener('change', (e)=>{
-  const file = e.target.files[0];
-  if(!file) return;
-  const reader = new FileReader();
-  reader.onload = ()=>{
-    try{
-      const parsed = JSON.parse(reader.result);
-      if(!parsed || !Array.isArray(parsed.entries)){
-        showToast('Datoteka ne izgleda kao backup dnevnika potrošnje.');
-        return;
-      }
-      if(state.entries.length && !confirm(`Uvoz će zamijeniti postojećih ${state.entries.length} unosa podacima iz datoteke. Nastaviti?`)) return;
-      const { app, version, exported, ...rest } = parsed;
-      state = normalize(rest);
-      saveData();
-      resetForm();
-      fillSettings();
-      renderAll();
-      showToast(`Backup uvezen (${state.entries.length} unosa).`);
-    }catch(err){
-      showToast('Greška pri čitanju datoteke.');
-    }
-  };
-  reader.readAsText(file);
-  e.target.value = '';
-});
-
 document.getElementById('clearAll').addEventListener('click', ()=>{
   if(!confirm('Sigurno želiš trajno obrisati sve podatke iz ovog preglednika? Ova radnja se ne može poništiti.')) return;
   state = emptyState();
@@ -1488,10 +1671,138 @@ document.getElementById('clearAll').addEventListener('click', ()=>{
   selectedDate = null; selectedTag = null;
   document.getElementById('dayReceipt').style.display = 'none';
   resetForm();
-  fillSettings();
-  renderAll();
+  refreshAll();
   showToast('Svi podaci su obrisani.');
 });
+
+/* ============ BACKUP, UVOZ I USKLAĐIVANJE KARTICA (isti blok u sve tri aplikacije) ============ */
+const BACKUP_EVERY_DAYS = 30;
+
+function readBackupInfo(){
+  try{ return JSON.parse(localStorage.getItem(BACKUP_KEY)) || {}; }catch(e){ return {}; }
+}
+function writeBackupInfo(info){
+  try{ localStorage.setItem(BACKUP_KEY, JSON.stringify({ ...readBackupInfo(), ...info })); }catch(e){ console.warn(e); }
+  renderBackup();
+}
+function renderBackup(){
+  const { at, snooze } = readBackupInfo();
+  const days = at ? Math.max(0, Math.floor((Date.now() - at) / 864e5)) : null;
+  const ago = days === 0 ? 'danas' : `prije ${days} ${days % 10 === 1 && days % 100 !== 11 ? 'dan' : 'dana'}`;
+  document.getElementById('backupInfo').textContent = at
+    ? `Zadnji backup s ovog uređaja: ${fmtDateHr(isoDate(new Date(at)))} (${ago}).`
+    : 'S ovog uređaja još nije napravljen backup.';
+  const due = entryCount(state) >= 10 && (days === null || days >= BACKUP_EVERY_DAYS) && !(snooze > Date.now());
+  document.getElementById('backupReminder').hidden = !due;
+  document.getElementById('backupReminderText').textContent = at
+    ? `Zadnji backup je napravljen ${ago}. Podaci postoje samo na ovom uređaju.`
+    : 'Još nemaš backup, a podaci postoje samo na ovom uređaju.';
+  document.getElementById('corruptBox').hidden = corruptKeys().length === 0;
+}
+document.getElementById('backupNow').addEventListener('click', ()=>document.getElementById('exportJson').click());
+document.getElementById('backupLater').addEventListener('click', ()=>writeBackupInfo({ snooze: Date.now() + 7*864e5 }));
+document.getElementById('corruptSave').addEventListener('click', ()=>{
+  corruptKeys().forEach(k=>downloadBlob(localStorage.getItem(k), `${k}.txt`, 'text/plain;charset=utf-8'));
+});
+document.getElementById('corruptDrop').addEventListener('click', ()=>{
+  if(!confirm('Trajno ukloniti kopiju oštećenog zapisa? Prvo je preuzmi ako ti još treba.')) return;
+  corruptKeys().forEach(k=>localStorage.removeItem(k));
+  renderBackup();
+});
+
+/* Spaja popise: od zapisa s istim ključem ostaje onaj s novijom izmjenom (upd), a kad su jednaki, postojeći. */
+function mergeLists(mine, theirs, ...keys){
+  return keys.reduce((list, keyOf)=>{
+    const map = new Map();
+    list.forEach(x=>{
+      const k = keyOf(x) ?? x; // bez ključa: zapis se ne spaja ni s čim
+      const cur = map.get(k);
+      if(!cur || (x.upd || 0) > (cur.upd || 0)) map.set(k, x);
+    });
+    return [...map.values()];
+  }, [...mine, ...theirs]);
+}
+// Postavke: vrijede postojeće, a iz datoteke se popunjavaju samo one koje ovdje nisu postavljene.
+function mergeSettings(mine, theirs){
+  return { ...theirs, ...Object.fromEntries(Object.entries(mine).filter(([,v])=>v !== null && v !== undefined)) };
+}
+
+let pendingImport = null;
+function closeImport(){
+  pendingImport = null;
+  document.getElementById('importChoice').hidden = true;
+}
+function applyImport(next, msg){
+  state = next;
+  closeImport();
+  endEdit();
+  saveData();
+  refreshAll();
+  showToast(msg);
+}
+document.getElementById('importFile').addEventListener('change', (e)=>{
+  const file = e.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = ()=>{
+    try{
+      const parsed = JSON.parse(reader.result);
+      if(!isBackup(parsed)){ showToast('Datoteka ne izgleda kao backup ovog dnevnika.'); return; }
+      const incoming = normalize(parsed);
+      if(!entryCount(state)){ applyImport(incoming, `Backup uvezen (broj unosa: ${entryCount(incoming)}).`); return; }
+      pendingImport = incoming;
+      document.getElementById('importText').textContent =
+        `Broj unosa u datoteci: ${entryCount(incoming)}, u ovom pregledniku: ${entryCount(state)}. ` +
+        '„Spoji” dodaje ono što ovdje nedostaje i zadržava postojeće (unosi koje si ovdje obrisao, a u datoteci su, vraćaju se). „Zamijeni” briše sve ovdje i ostavlja samo podatke iz datoteke.';
+      document.getElementById('importChoice').hidden = false;
+      document.getElementById('importChoice').scrollIntoView({ behavior:'smooth', block:'nearest' });
+    }catch(err){
+      console.warn(err);
+      showToast('Greška pri čitanju datoteke.');
+    }
+  };
+  reader.readAsText(file);
+  e.target.value = '';
+});
+document.getElementById('importMerge').addEventListener('click', ()=>{
+  if(!pendingImport) return;
+  const before = entryCount(state);
+  const next = mergeState(state, pendingImport);
+  applyImport(next, `Podaci spojeni (novih unosa: ${entryCount(next) - before}).`);
+});
+document.getElementById('importReplace').addEventListener('click', ()=>{
+  if(pendingImport) applyImport(pendingImport, `Backup uvezen (broj unosa: ${entryCount(pendingImport)}).`);
+});
+document.getElementById('importCancel').addEventListener('click', closeImport);
+
+/* Druga kartica ili prozor istog dnevnika je nešto spremio: preuzmi to umjesto da se prepiše. */
+function syncFromStorage(){
+  if(localStorage.getItem(LS_KEY) === lastRaw) return;
+  state = loadData();
+  refreshAll();
+}
+window.addEventListener('storage', e=>{
+  if(e.key === LS_KEY || e.key === null) syncFromStorage();
+  else if(e.key === BACKUP_KEY) renderBackup();
+});
+/* Ako aplikacija ostane otvorena preko ponoći, datumi u formama se pomaknu na novi dan. */
+let lastToday = todayStr();
+document.addEventListener('visibilitychange', ()=>{
+  if(document.visibilityState !== 'visible') return;
+  syncFromStorage();
+  const t = todayStr();
+  if(t === lastToday) return;
+  if(!isEditing()) DATE_FIELDS.forEach(id=>{
+    const el = document.getElementById(id);
+    if(el.value === lastToday) el.value = t;
+  });
+  lastToday = t;
+  refreshAll();
+});
+/* Zamoli preglednik da ne briše podatke kad mu ponestane mjesta. */
+if(navigator.storage && navigator.storage.persist && entryCount(state)){
+  navigator.storage.persisted().then(ok=>ok || navigator.storage.persist()).catch(()=>{});
+}
 
 /* ============ INIT ============ */
 function renderAll(){
@@ -1500,9 +1811,15 @@ function renderAll(){
   if(document.getElementById('tab-grafovi').classList.contains('active')) renderOverview();
 }
 
+function refreshAll(){
+  runRecurring();
+  fillSettings();
+  renderAll();
+  renderBackup();
+}
+
 setKind('trosak');
-fillSettings();
-renderAll();
+refreshAll();
 
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW registracija nije uspjela', e));
